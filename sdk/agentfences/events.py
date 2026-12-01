@@ -94,6 +94,11 @@ MAX_TAGS, MAX_TAG_VALUE = 20, 100
 _TAG_KEY = re.compile(r"[a-z0-9_.-]{1,40}")
 
 
+def is_label(text: str) -> bool:
+    """1 to 40 of a-z, 0-9, _ . -: a tag key, a feedback reason, an outcome key."""
+    return bool(_TAG_KEY.fullmatch(text))
+
+
 def check_tags(tags: Optional[dict]) -> dict:
     """init(tags=) and @governed(tags=): up to 20 keys of a-z, 0-9, _ . - (40 at most), string values of 100 at most."""
     if tags is None:
@@ -201,7 +206,8 @@ def exception_info(exc: BaseException) -> dict:
 
 
 # capture="metadata": span attributes that carry what the agent, its users or its tools wrote
-_FREE_TEXT = ("fences.error.message", "gen_ai.tool.call.arguments", "fences.approval.reason", "fences.approval.note")
+_FREE_TEXT = ("fences.error.message", "gen_ai.tool.call.arguments", "fences.approval.reason", "fences.approval.note",
+              "fences.feedback.note")
 
 
 def metadata_only(event: dict) -> Optional[dict]:

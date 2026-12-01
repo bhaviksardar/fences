@@ -363,6 +363,18 @@ If your team is marked sensitive in the Fences dashboard's Settings, the SDK swi
 
 TypeScript: `mask: ["patient_name", ...]`, for fields of object arguments. Masking runs before the `redact` hook. Arguments given as text that isn't a JSON object (some LangChain tools) are sent as `"[masked]"` whole when a mask is set.
 
+### Feedback and outcomes
+
+Label a run from your own code once you know how it went: a user's thumbs-down, a reviewer's verdict, or a business result that lands hours later. Both work after the run ended, from any process, given its id (`get_active_run().run_id` while it runs):
+
+```python
+agentfences.feedback(run_id, "bad", reason="wrong_code", note="billed A0429, chart says A0427")
+agentfences.outcome(run_id, "ticket_reopened", True)
+agentfences.outcome(run_id, "qa_score", 0.62)
+```
+
+`reason` and `key` are labels (1 to 40 of a-z, 0-9, `_ . -`); an outcome's value is a bool, a number or a string of up to 100 characters. They're sent as `fences.feedback` and `fences.outcome` spans on the run, in the background. With `capture="metadata"` the `note` stays in your process; reasons, keys and values are sent in every mode, like tags, so keep personal data out of them. TypeScript: `feedback(runId, "bad", { reason, note })`, `outcome(runId, key, value)`.
+
 ### Local trace export
 
 `export="file:///path/to/dir"` (from 0.10.0) also writes every event that leaves the process, as sent (after `capture` and the `redact` hook), as JSON lines to `{dir}/{agent}/{YYYY-MM-DD}.jsonl` (UTC date): one line per run start, span, decision and run end, each with its `run_id`. It works in `local_only=True` mode too, so you can keep a trace without a server:

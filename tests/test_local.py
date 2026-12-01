@@ -288,6 +288,7 @@ class RecordingClient:
         self.quarantine = False
         self.start_limits = None  # what run start answers with as the effective limits
         self.start_notices = None
+        self.span_runs = []
         self.sensitive = None  # the team's sensitivity setting, sent with the run start reply
         self.heartbeat_commands, self.checkpoint_commands = [], []  # handed out on the next call
         self.beats, self.approval_requests = [], []
@@ -340,6 +341,7 @@ class RecordingClient:
         if not self.events_supported:
             return {"unsupported": True}
         self.batches.append(len(spans))
+        self.span_runs.extend(run_id for _ in spans)
         self.sent.extend(("event", e) for e in spans)
         return {"ok": True}
 
@@ -620,6 +622,47 @@ def check_fallback():
     assert (a[0]["fences.fallback.from"], a[0]["fences.fallback.to"], a[0]["fences.fallback.reason"]) == ("gpt-4o", "gpt-4o-mini", "rate_limit")
     assert a[1]["fences.fallback.reason"] == "model_error" and len(a[2]["fences.fallback.reason"]) == 100
     assert "fences.fallback.reason" not in a[3] and all(s["status"] == "ok" and "gen_ai.operation.name" not in s["attributes"] for s in spans)
+
+
+def check_feedback_and_outcomes():
+    """feedback() and outcome(): label a run after it ended, as a span on it; checked first, sent in the background."""
+    import uuid
+    bad = [lambda: agentfences.feedback("not-a-run", "bad"), lambda: agentfences.feedback(str(uuid.uuid4()), "meh"),
+           lambda: agentfences.feedback(str(uuid.uuid4()), "bad", reason="Wrong code"),
+           lambda: agentfences.outcome(str(uuid.uuid4()), "QA failed", True), lambda: agentfences.outcome(str(uuid.uuid4()), "qa", None),
+           lambda: agentfences.outcome(str(uuid.uuid4()), "qa", float("nan")), lambda: agentfences.outcome(str(uuid.uuid4()), "qa", "x" * 101)]
+    for call in bad:
+        try:
+            call()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("should be refused")
+    agentfences.feedback(str(uuid.uuid4()), "good")  # local mode: nothing to send, no error
+
+    @governed(budget_usd=1)
+    def agent():
+        return get_active_run().run_id
+    sent = cloud()
+    try:
+        run_id = agent()
+        agentfences.feedback(run_id, "bad", reason="wrong_code", note="billed A0429, chart says A0427")
+        agentfences.outcome(run_id, "ticket_reopened", True)
+        agentfences.outcome(run_id, "qa_score", 0.62)
+        agentfences.flush()
+        labels = [(s["name"], s["attributes"]) for s in sent.of("event")]
+        assert labels == [
+            ("fences.feedback", {"fences.feedback.outcome": "bad", "fences.feedback.reason": "wrong_code",
+                                 "fences.feedback.note": "billed A0429, chart says A0427"}),
+            ("fences.outcome", {"fences.outcome.key": "ticket_reopened", "fences.outcome.value": True}),
+            ("fences.outcome", {"fences.outcome.key": "qa_score", "fences.outcome.value": 0.62})], labels
+        assert all(r == run_id for r in sent.span_runs), "on the run they label"
+        sent = cloud(capture="metadata")
+        agentfences.feedback(run_id, "bad", reason="wrong_code", note="Jane Roe's chart")
+        agentfences.flush()
+        assert sent.of("event")[0]["attributes"] == {"fences.feedback.outcome": "bad", "fences.feedback.reason": "wrong_code"}
+    finally:
+        agentfences.init(local_only=True)
 
 
 def check_metadata_mode():
@@ -1667,7 +1710,7 @@ if __name__ == "__main__":
         check_concurrent_runs_are_independent, check_nested_runs, check_outside_a_run,
         check_prices_each_response_shape, check_extra_costs_and_old_calls, check_budget_stops_on_real_usage,
         check_unknown_model_warns_and_custom_prices, check_run_context, check_exception_capture, check_redaction,
-        check_tool_calls, check_error_categories, check_fallback, check_metadata_mode, check_sensitive_team, check_tags, check_export, check_events_are_sent_batched_and_redacted, check_old_server_without_events,
+        check_tool_calls, check_error_categories, check_fallback, check_feedback_and_outcomes, check_metadata_mode, check_sensitive_team, check_tags, check_export, check_events_are_sent_batched_and_redacted, check_old_server_without_events,
         check_heartbeat_stop_and_limits, check_pause_resume_and_timeout, check_approvals,
         check_acks_and_containment_hooks, check_quarantine_blocks_guarded_tools, check_hooks_finish_before_exit,
         check_resent_quarantine_doesnt_flood_heartbeats, check_acks_survive_a_rate_limited_heartbeat, check_server_limits_are_adopted, check_no_budget_runs_but_warns, check_dashboard_owned_limits,

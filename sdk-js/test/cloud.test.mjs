@@ -542,3 +542,30 @@ test("a team marked sensitive: from its start reply on, metadata only; no reply 
   await context({ user_id: "Jane Roe" }, agent);
   assert.deepEqual(sent("/api/runs/start").at(-1).body.context, { user_id: "Jane Roe" }, "init sets it back");
 });
+
+test("feedback and outcome: label a run after it ended, as spans on it; checked first", async () => {
+  const id = "0b7e7c38-5c1d-4d0e-9a0b-0d6c2f1e9a11";
+  for (const call of [() => fences.feedback("not-a-run", "bad"), () => fences.feedback(id, "meh"),
+    () => fences.feedback(id, "bad", { reason: "Wrong code" }), () => fences.outcome(id, "QA failed", true),
+    () => fences.outcome(id, "qa", null), () => fences.outcome(id, "qa", NaN), () => fences.outcome(id, "qa", "x".repeat(101))]) {
+    assert.throws(call, RangeError);
+  }
+  init({ localOnly: true });
+  fences.feedback(id, "good");  // local mode: nothing to send, no error
+  cloud();
+  const runId = await governed(async () => getActiveRun().runId, { budgetUsd: 1 })();
+  fences.feedback(runId, "bad", { reason: "wrong_code", note: "billed A0429, chart says A0427" });
+  fences.outcome(runId, "ticket_reopened", true);
+  fences.outcome(runId, "qa_score", 0.62);
+  await flush();
+  const spans = sent(`/api/runs/${runId}/spans`).flatMap((r) => r.body.spans);
+  assert.deepEqual(spans.map((s) => [s.name, s.attributes]), [
+    ["fences.feedback", { "fences.feedback.outcome": "bad", "fences.feedback.reason": "wrong_code", "fences.feedback.note": "billed A0429, chart says A0427" }],
+    ["fences.outcome", { "fences.outcome.key": "ticket_reopened", "fences.outcome.value": true }],
+    ["fences.outcome", { "fences.outcome.key": "qa_score", "fences.outcome.value": 0.62 }]]);
+  cloud({ capture: "metadata" });
+  fences.feedback(runId, "bad", { reason: "wrong_code", note: "Jane Roe's chart" });
+  await flush();
+  assert.deepEqual(sent("/spans").at(-1).body.spans[0].attributes, { "fences.feedback.outcome": "bad", "fences.feedback.reason": "wrong_code" });
+  init({ localOnly: true });
+});

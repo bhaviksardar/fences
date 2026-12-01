@@ -8,6 +8,7 @@ import atexit
 import functools
 import inspect
 import logging
+import math
 import threading
 import time
 import uuid
@@ -677,6 +678,58 @@ def _span(run: RunState, name: str, elapsed_s: float, attributes: dict, error: O
 
 
 atexit.register(flush)
+
+
+def _label_span(run_id: str, name: str, attrs: dict):
+    """A span on a run that may have ended, or run in another process: sent to the server, written to the export."""
+    try:
+        uuid.UUID(str(run_id))
+    except ValueError:
+        raise ValueError(f"run_id must be a run's id (get_active_run().run_id), not {run_id!r}") from None
+    now = time.time()
+    sent = events.redact({"type": "span", "name": name, "start_ts": now, "end_ts": now, "status": "ok",
+                          "attributes": {k: v for k, v in attrs.items() if v is not None}})
+    if not sent:
+        return
+    _export.write("_labels", str(run_id), sent)  # its agent isn't known here
+    sent.pop("type", None)
+    if _client is not None and outbox.spans_supported:
+        outbox.put_span(_client, str(run_id), sent)
+
+
+def feedback(run_id: str, outcome: str, reason: Optional[str] = None, note: Optional[str] = None):
+    """
+    Label a run good or bad, from your own code (a thumbs-down, a reviewer's verdict), any time after it
+    started, from any process:
+
+        agentfences.feedback(run_id, "bad", reason="wrong_code", note="billed A0429, chart says A0427")
+
+    outcome: "good" or "bad". reason: a label (1 to 40 of a-z, 0-9, _ . -). note: free text (up to 1000
+    characters), not sent with capture="metadata". A `fences.feedback` span on the run; local mode sends nothing.
+    """
+    if outcome not in ("good", "bad"):
+        raise ValueError(f'outcome must be "good" or "bad", not {outcome!r}')
+    if reason is not None and not (isinstance(reason, str) and events.is_label(reason)):
+        raise ValueError(f"reason must be 1 to 40 of a-z, 0-9, _ . -, not {reason!r}")
+    _label_span(run_id, "fences.feedback", {"fences.feedback.outcome": outcome, "fences.feedback.reason": reason,
+                                            "fences.feedback.note": None if note is None else str(note)[:1000]})
+
+
+def outcome(run_id: str, key: str, value):
+    """
+    Link a business outcome to a run, when it's known (often hours later):
+
+        agentfences.outcome(run_id, "ticket_reopened", True)
+        agentfences.outcome(run_id, "qa_score", 0.62)
+
+    key: a label (1 to 40 of a-z, 0-9, _ . -). value: a bool, a number or a string of up to 100 characters,
+    sent in every capture mode like a tag, so keep it free of personal data. A `fences.outcome` span on the run.
+    """
+    if not (isinstance(key, str) and events.is_label(key)):
+        raise ValueError(f"key must be 1 to 40 of a-z, 0-9, _ . -, not {key!r}")
+    if not (isinstance(value, (bool, int, float)) and math.isfinite(value) or isinstance(value, str) and len(value) <= events.MAX_TAG_VALUE):
+        raise ValueError(f"value must be a bool, a finite number or a string of at most {events.MAX_TAG_VALUE} characters, not {value!r}")
+    _label_span(run_id, "fences.outcome", {"fences.outcome.key": key, "fences.outcome.value": value})
 
 
 def fallback(from_model: str, to_model: str, reason=None):

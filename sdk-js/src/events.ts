@@ -87,6 +87,9 @@ export const MAX_TAG_VALUE = 100;
 const TAG_KEY = /^[a-z0-9_.-]{1,40}$/;
 
 /** init({ tags }) and governed(fn, { tags }): up to 20 keys of a-z, 0-9, _ . - (40 at most), string values of 100 at most. */
+/** 1 to 40 of a-z, 0-9, _ . -: a tag key, a feedback reason, an outcome key. */
+export const isLabel = (text: string): boolean => TAG_KEY.test(text);
+
 export function checkTags(tags: unknown): Record<string, string> {
   if (tags === undefined || tags === null) return {};
   if (typeof tags !== "object" || Array.isArray(tags)) throw new TypeError(`tags must be an object, not ${JSON.stringify(tags)}`);
@@ -210,7 +213,8 @@ export function exceptionInfo(e: unknown): ExceptionInfo {
 }
 
 // capture "metadata": span attributes that carry what the agent, its users or its tools wrote
-const FREE_TEXT = ["fences.error.message", "gen_ai.tool.call.arguments", "fences.approval.reason", "fences.approval.note"];
+const FREE_TEXT = ["fences.error.message", "gen_ai.tool.call.arguments", "fences.approval.reason", "fences.approval.note",
+  "fences.feedback.note"];
 const CATEGORIES = new Set<unknown>(["rate_limit", "overloaded", "timeout", "auth", "bad_request", "server", "network", "cancelled",
   "blocked", "tool_error", "model_error", "unknown"]);
 
