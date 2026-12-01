@@ -20,8 +20,8 @@ export function argNames(args: unknown[]): string {
  * JSON's own quotes or hide text.
  */
 export function argsSummary(args: unknown[]): string {
-  const value = args.length === 1 ? args[0] : args;
-  const text = escape(json(value) ?? args.map(String).join(", "));  // circular or odd values
+  const value = events.masked(args.length === 1 ? args[0] : args);
+  const text = escape(json(value) ?? (events.mask.size ? events.MASKED : args.map(String).join(", ")));  // circular or odd values
   if (text.length <= MAX_ARGS) return text;
   if (value === null || typeof value !== "object" || json(value) === undefined) return cut(text, MAX_ARGS);
   const each = Math.max(Math.floor(MAX_ARGS / Math.max(Object.keys(value).length, 1)), 24);

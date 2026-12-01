@@ -57,6 +57,7 @@ def init(
     capture: str = "full",
     tags: Optional[dict] = None,
     export: Optional[str] = None,
+    mask: Optional[list] = None,
 ):
     """
     Initialize Fences. Call once at startup before using @governed.
@@ -112,6 +113,11 @@ never halts.
     tool's check and an approval request still send the values, which rules and approvers need;
     the redact hook can change or drop them.
 
+    mask=["patient_name", "address"]: those argument and field names (any depth, any case) are sent as
+    "[masked]" wherever a tool call's argument values would go: a guarded tool's check, an approval
+    request and tool_arguments="full" spans. The tool itself still gets the real values. Masking
+    happens before the redact hook; JSON arguments that can't be parsed aren't sent at all.
+
     capture="metadata" sends nothing the agent or its users wrote, for regulated data (health, finance):
     run context keeps its keys but not their values (environment, release and tags stay); a decision
     is sent only as a fences.decision span with its length; errors keep their type, category and
@@ -138,7 +144,7 @@ never halts.
         raise ValueError(f"tool_arguments must be one of {spans.TOOL_ARGUMENTS}, not {tool_arguments!r}")
     spans.tool_arguments = tool_arguments
     set_custom_prices(prices)
-    events.configure(environment, release, redact, capture)
+    events.configure(environment, release, redact, capture, mask)
     _export.configure(export)
     if instrument:
         from .instrument import instrument as patch_clients

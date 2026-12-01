@@ -517,3 +517,25 @@ test("capture metadata still sends a guarded tool's arguments to its check: rule
   assert.deepEqual(server.guards.filter((g) => g.phase === "check").map((g) => g.arguments), ['"order-1182"']);
   init({ localOnly: true });
 });
+
+test("mask: named fields are [masked] in the guard check, the approval request and full tool spans", async () => {
+  for (const bad of ["patient_name", [""], [7]]) assert.throws(() => init({ localOnly: true, mask: bad }), TypeError);
+  cloud({ mask: ["patient_name", "address", "SSN"], toolArguments: "full" });
+  server.needsApproval = true;
+  const seen = [];
+  const bill = tool((claim) => { seen.push(claim); return "billed"; }, { costUsd: 0.1, name: "bill" });
+  const claim = { code: "A0427", patient_name: "Jane Roe", Address: "1 Main St", crew: [{ ssn: "123" }] };
+  const approver = (async () => {
+    await waitFor(() => server.approvals.length);
+    const req = server.approvals.at(-1);
+    server.heartbeatCommands = [{ run_id: req.runId, type: "approval", approval_id: req.approval_id, granted: true, by: "dana@example.com" }];
+  })();
+  const spans = await governed(async () => { await bill(claim); return getActiveRun().events; }, { budgetUsd: 1 })();
+  await approver;
+  assert.deepEqual(seen, [claim]);  // the tool gets the real values
+  const span = spans.find((s) => s.name === "execute_tool bill");
+  const sent = [...server.guards.filter((g) => g.phase === "check").map((g) => g.arguments), server.approvals.at(-1).reason,
+    span.attributes["gen_ai.tool.call.arguments"]];
+  for (const t of sent) assert.ok(t.includes("[masked]") && t.includes("A0427") && !/Jane|Main St|123/.test(t), t);
+  init({ localOnly: true });
+});

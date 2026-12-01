@@ -935,6 +935,47 @@ def check_metadata_mode_still_sends_guard_arguments():
         agentfences.init(local_only=True)
 
 
+def check_masked_fields_never_leave_the_process():
+    """init(mask=): named fields are "[masked]" in the guard check, the approval request and full tool spans."""
+    for bad in ("patient_name", [""], [7]):
+        try:
+            agentfences.init(local_only=True, mask=bad)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError(f"mask={bad!r} should be refused")
+    seen = []
+
+    @tool(cost_usd=0.1, approve=True)
+    def bill(claim, patient_name):
+        seen.append((claim, patient_name))
+        return "billed"
+
+    @governed(budget_usd=1)
+    def agent():
+        return bill({"code": "A0427", "Address": "1 Main St", "crew": [{"ssn": "123"}]}, "Jane Roe")
+
+    server = cloud(Server(budget=1), mask=["patient_name", "address", "SSN"], tool_arguments="full")
+    try:
+        def approver():
+            wait_for(lambda: server.approval_requests)
+            req = server.approval_requests[-1]
+            server.heartbeat_commands = [{"run_id": req["run_id"], "type": "approval", "approval_id": req["approval_id"],
+                                          "granted": True, "by": "dana@example.com"}]
+        background(approver)
+        assert agent() == "billed"
+        agentfences.flush()
+        assert seen == [({"code": "A0427", "Address": "1 Main St", "crew": [{"ssn": "123"}]}, "Jane Roe")], "the tool gets the real values"
+        span = next(e for e in server.of("event") if e["name"] == "execute_tool bill")
+        sent = [g["arguments"] for g in server.guards if g["phase"] == "check"] + [server.approval_requests[-1]["reason"], span["attributes"]["gen_ai.tool.call.arguments"]]
+        from agentfences import events  # LangChain and OpenAI Agents hand over JSON text
+        assert events.masked_json('{"patient_name": "Jane", "n": 1}') == '{"patient_name": "[masked]", "n": 1}'
+        assert events.masked_json("Jane Roe, 1 Main St") == "[masked]", "fields it can't find: none of it goes"
+        assert all("[masked]" in t and "Jane" not in t and "Main St" not in t and "123" not in t and "A0427" in t for t in sent), sent
+    finally:
+        agentfences.init(local_only=True)
+
+
 if __name__ == "__main__":
     agentfences.init(local_only=True)
     checks = [
@@ -949,6 +990,7 @@ if __name__ == "__main__":
         check_network_partition, check_heartbeats_back_off_while_failing, check_checkpoint_releases_only_its_own_call,
         check_malformed_commands_keep_the_heartbeat, check_nested_stopped_runs_are_both_halted, check_halted_tool_is_charged,
         check_halted_run_cannot_call_the_model, check_metadata_mode_still_sends_guard_arguments,
+        check_masked_fields_never_leave_the_process,
     ]
     for check in checks:
         try:

@@ -20,6 +20,16 @@ let redactFailed = false;
 export type Capture = "full" | "metadata";
 /** init({ capture }): "metadata" sends nothing the agent or its users wrote. */
 export let capture: Capture = "full";
+/** init({ mask: [...] }): field names (lowercased) whose values never leave the process. */
+export let mask: ReadonlySet<string> = new Set();
+export const MASKED = "[masked]";
+
+/** The value with every field named in init({ mask }) replaced by "[masked]", at any depth (objects and arrays). */
+export function masked(value: unknown, depth = 0): unknown {
+  if (!mask.size || depth > 20 || value === null || typeof value !== "object") return value;  // ponytail: deeper than 20 is left as is
+  if (Array.isArray(value)) return value.map((v) => masked(v, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mask.has(k.toLowerCase()) ? MASKED : masked(v, depth + 1)]));
+}
 
 const warned = new Set<string>();
 /** Log a warning once per key per process. */
@@ -29,8 +39,13 @@ export function warnOnce(key: string, message: string): void {
   console.warn(`agentfences: ${message}`);
 }
 
-export function configure(environment?: string, release?: string, redact?: RedactHook, capture_: unknown = "full"): void {
+export function configure(environment?: string, release?: string, redact?: RedactHook, capture_: unknown = "full",
+                          mask_: unknown = []): void {
   if (capture_ !== "full" && capture_ !== "metadata") throw new TypeError(`capture must be "full" or "metadata", not ${JSON.stringify(capture_)}`);
+  if (!Array.isArray(mask_) || !mask_.every((m) => typeof m === "string" && m)) {
+    throw new TypeError(`mask must be an array of field names, not ${JSON.stringify(mask_)}`);
+  }
+  mask = new Set(mask_.map((m: string) => m.toLowerCase()));
   capture = capture_;
   for (const k of Object.keys(processContext)) delete processContext[k];
   if (environment) processContext.environment = environment.slice(0, MAX_CONTEXT_VALUE);

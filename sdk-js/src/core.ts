@@ -97,6 +97,12 @@ export interface InitOptions {
    * date), in local and cloud mode. Written in the background with Node's fs; a failed write warns once.
    */
   export?: string;
+  /**
+   * Field names (any depth, any case) sent as "[masked]" wherever a tool call's argument values would go:
+   * a guarded tool's check, an approval request and toolArguments "full" spans. The tool still gets the
+   * real values. Masking happens before the redact hook. Only named fields (object arguments) can be masked.
+   */
+  mask?: string[];
 }
 
 let client: FencesClient | null = null;
@@ -115,7 +121,7 @@ function checkOnBreach(value: unknown): "hold" | null {
 export function init(options: InitOptions = {}): void {
   setToolArguments(options.toolArguments ?? "names");
   setCustomPrices(options.prices);
-  events.configure(options.environment, options.release, options.redact, options.capture ?? "full");
+  events.configure(options.environment, options.release, options.redact, options.capture ?? "full", options.mask ?? []);
   localOnly = !!options.localOnly;
   failClosed = !!options.failClosed;
   defaultOnBreach = checkOnBreach(options.onBreach);

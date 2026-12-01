@@ -4,6 +4,7 @@ the exception that ended it, and the redaction hook every outgoing event passes 
 """
 import contextlib
 import contextvars
+import json
 import logging
 import re
 import traceback
@@ -20,15 +21,47 @@ _redact: Optional[Callable[[dict], Optional[dict]]] = None
 _redact_failed = False
 CAPTURE = ("full", "metadata")
 capture = "full"  # init(capture=...): "metadata" sends nothing the agent or its users wrote
+mask: frozenset = frozenset()  # init(mask=[...]): argument and field names whose values never leave the process
+MASKED = "[masked]"
 
 
-def configure(environment: Optional[str], release: Optional[str], redact: Optional[Callable], capture_: str = "full"):
-    global _redact, _redact_failed, capture
+def configure(environment: Optional[str], release: Optional[str], redact: Optional[Callable], capture_: str = "full",
+              mask_=None):
+    global _redact, _redact_failed, capture, mask
     if capture_ not in CAPTURE:
         raise ValueError(f"capture must be one of {CAPTURE}, not {capture_!r}")
+    if isinstance(mask_, str) or not all(isinstance(m, str) and m for m in mask_ or ()):
+        raise TypeError(f"mask must be a list of field names, not {mask_!r}")
+    mask = frozenset(m.lower() for m in mask_ or ())
     _process_context.clear()
     _process_context.update({k: str(v)[:MAX_CONTEXT_VALUE] for k, v in (("environment", environment), ("release", release)) if v})
     _redact, _redact_failed, capture = redact, False, capture_
+
+
+def masked(value, depth: int = 0):
+    """The value with every field named in init(mask=) replaced by "[masked]", at any depth (dicts and lists)."""
+    if not mask or depth > 20:  # ponytail: deeper than 20 levels is left as is
+        return value
+    if isinstance(value, dict):
+        return {k: MASKED if str(k).lower() in mask else masked(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [masked(v, depth + 1) for v in value]
+    return value
+
+
+def masked_items(items) -> list:
+    """(name, value) pairs of a call's arguments, masked."""
+    return list(masked(dict(items)).items()) if mask else list(items)
+
+
+def masked_json(text: str) -> str:
+    """A tool call's arguments given as JSON text, masked. Text that isn't a JSON object is dropped when a mask is set."""
+    if not mask or not text:
+        return text
+    try:
+        return json.dumps(masked(json.loads(text)), ensure_ascii=False)
+    except ValueError:
+        return MASKED  # can't find the fields in it, so none of it goes
 
 
 @contextlib.contextmanager
