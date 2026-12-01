@@ -254,6 +254,7 @@ async function startRun(agentName: string, limits: Limits, tags: Record<string, 
   if (client) {
     const resp = await client.startRun(body);
     if (resp.quarantined) throw new AgentQuarantined(agentName, resp.detail);
+    if (resp.sensitive === true) events.tighten();  // process-wide: one API key, one team
     // The server caps limits at the agent's ceilings: enforce the same numbers if it becomes unreachable later
     // A null budget (unlimited) is taken only for a run whose code set none: a reply can't lift a budget from the code
     const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);

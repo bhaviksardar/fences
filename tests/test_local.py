@@ -288,6 +288,7 @@ class RecordingClient:
         self.quarantine = False
         self.start_limits = None  # what run start answers with as the effective limits
         self.start_notices = None
+        self.sensitive = None  # the team's sensitivity setting, sent with the run start reply
         self.heartbeat_commands, self.checkpoint_commands = [], []  # handed out on the next call
         self.beats, self.approval_requests = [], []
         self.acks, self.lose_acks = [], False  # acks received; lose the next heartbeat that carries some
@@ -301,6 +302,8 @@ class RecordingClient:
             resp["limits"] = self.start_limits
         if self.start_notices:
             resp["notices"] = self.start_notices
+        if self.sensitive is not None:
+            resp["sensitive"] = self.sensitive
         return resp
 
     def checkpoint(self, *args, **kwargs):
@@ -705,6 +708,40 @@ def check_metadata_mode():
             pass
         else:
             raise AssertionError("capture is checked")
+    finally:
+        agentfences.init(local_only=True)
+
+
+def check_sensitive_team():
+    """A start reply with sensitive: true switches the process to capture="metadata"; nothing from the server loosens it."""
+    @governed(budget_usd=1)
+    def agent():
+        log_decision("Jane Roe's chart says A0427", action="code")
+        try:
+            raise ValueError("Jane Roe")
+        except ValueError as e:
+            agentfences.fallback("gpt-4o", "gpt-4o-mini", reason="Jane Roe")
+    sent = cloud()
+    try:
+        sent.sensitive = False
+        agent()
+        agentfences.flush()
+        assert agentfences.events.capture == "full" and sent.of("decision"), "false changes nothing"
+        sent.sensitive = True
+        before = len(sent.sent)
+        with agentfences.context(user_id="Jane Roe"):
+            agent()
+            sent.sensitive = False  # a later reply can't loosen it
+            agent()
+        agentfences.flush()
+        assert agentfences.events.capture == "metadata"
+        first, *rest = sent.sent[before:]
+        # The first start's context went before the reply said so (the server scrubs it); nothing after it carries any
+        assert first == ("start", first[1]) and first[1]["context"] == {"user_id": "Jane Roe"}
+        assert rest and "Jane" not in repr(rest), rest
+        assert sent.of("start")[-1]["context"] == {"user_id": ""}
+        agentfences.init(local_only=True)
+        assert agentfences.events.capture == "full", "init sets it back"
     finally:
         agentfences.init(local_only=True)
 
@@ -1630,7 +1667,7 @@ if __name__ == "__main__":
         check_concurrent_runs_are_independent, check_nested_runs, check_outside_a_run,
         check_prices_each_response_shape, check_extra_costs_and_old_calls, check_budget_stops_on_real_usage,
         check_unknown_model_warns_and_custom_prices, check_run_context, check_exception_capture, check_redaction,
-        check_tool_calls, check_error_categories, check_fallback, check_metadata_mode, check_tags, check_export, check_events_are_sent_batched_and_redacted, check_old_server_without_events,
+        check_tool_calls, check_error_categories, check_fallback, check_metadata_mode, check_sensitive_team, check_tags, check_export, check_events_are_sent_batched_and_redacted, check_old_server_without_events,
         check_heartbeat_stop_and_limits, check_pause_resume_and_timeout, check_approvals,
         check_acks_and_containment_hooks, check_quarantine_blocks_guarded_tools, check_hooks_finish_before_exit,
         check_resent_quarantine_doesnt_flood_heartbeats, check_acks_survive_a_rate_limited_heartbeat, check_server_limits_are_adopted, check_no_budget_runs_but_warns, check_dashboard_owned_limits,

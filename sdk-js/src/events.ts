@@ -39,6 +39,11 @@ export function warnOnce(key: string, message: string): void {
   console.warn(`agentfences: ${message}`);
 }
 
+/** The team is marked sensitive (a run start reply): metadata only from here on, whatever init said. Only init() sets it back. */
+export function tighten(): void {
+  capture = "metadata";
+}
+
 export function configure(environment?: string, release?: string, redact?: RedactHook, capture_: unknown = "full",
                           mask_: unknown = []): void {
   if (capture_ !== "full" && capture_ !== "metadata") throw new TypeError(`capture must be "full" or "metadata", not ${JSON.stringify(capture_)}`);

@@ -359,6 +359,8 @@ To keep named fields out of those too, mask them. They're sent as `"[masked]"` (
 agentfences.init(api_key="fc_...", capture="metadata", mask=["patient_name", "dob", "address"])
 ```
 
+If your team is marked sensitive in the Fences dashboard's Settings, the SDK switches to `capture="metadata"` from that team's first run start reply on, whatever `init` says (nothing from the server can loosen it). Set `capture="metadata"` in code as well: the very first run start's context goes out before the reply arrives (the server scrubs it).
+
 TypeScript: `mask: ["patient_name", ...]`, for fields of object arguments. Masking runs before the `redact` hook. Arguments given as text that isn't a JSON object (some LangChain tools) are sent as `"[masked]"` whole when a mask is set.
 
 ### Local trace export

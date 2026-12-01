@@ -401,6 +401,8 @@ def _start_run(agent_name, budget_usd, max_iterations, max_duration_ms, max_toke
             raise AgentQuarantined(agent_name, resp.get("detail"))
         # The server caps limits at the agent's ceilings: enforce the same numbers if it becomes unreachable later
         # A null budget (unlimited) is taken only for a run whose code set none: a reply can't lift a budget from the code
+        if resp.get("sensitive") is True:  # the team is marked sensitive: metadata only from here on, whatever init said
+            events.capture = "metadata"  # process-wide (one API key, one team); only init() sets it back
         limits = resp.get("limits")
         control.adopt(run, limits if isinstance(limits, dict) else {}, control.LIMIT_FIELDS, null_budget=budget_usd is None)
         for n in resp.get("notices") if isinstance(resp.get("notices"), list) else ():

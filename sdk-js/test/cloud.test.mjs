@@ -12,7 +12,7 @@ console.warn = (m) => warnings.push(String(m));
 const server = { requests: [], budget: null, spent: 0, limits: null, notices: null, quarantine: false,
                  rejectKey: false, spansRoute: true, revokeAfterStart: false, checkpointReplies: [], refuseApprovals: false, echoSteps: false, dropNext: 0 };
 const reset = () => Object.assign(server, { requests: [], budget: null, spent: 0, limits: null, notices: null,
-                                             quarantine: false, rejectKey: false, spansRoute: true, revokeAfterStart: false,
+                                             quarantine: false, rejectKey: false, spansRoute: true, sensitive: undefined, revokeAfterStart: false,
                                              checkpointReplies: [], refuseApprovals: false, echoSteps: false, dropNext: 0 });
 const sent = (path) => server.requests.filter((r) => r.path.endsWith(path));
 let base, srv;
@@ -43,6 +43,7 @@ before(async () => {
         const r = { ok: true };
         if (server.limits) r.limits = server.limits;
         if (server.notices) r.notices = server.notices;
+        if (server.sensitive !== undefined) r.sensitive = server.sensitive;
         return reply(200, r);
       }
       if (req.url.endsWith("/checkpoint") && server.checkpointReplies.length) {
@@ -512,4 +513,32 @@ test("export: an agent's name can't climb out of the export directory", async (t
   await flush();
   assert.deepEqual(fs.readdirSync(base).sort(), [".._.._evil", "_"]);
   init({ localOnly: true });
+});
+
+test("a team marked sensitive: from its start reply on, metadata only; no reply loosens it, init does", async () => {
+  cloud();
+  const agent = governed(async function chartAgent() {
+    logDecision("Jane Roe's chart says A0427", "code");
+    fences.fallback("gpt-4o", "gpt-4o-mini", "Jane Roe");
+  }, { budgetUsd: 1 });
+  server.sensitive = false;
+  await agent();
+  await flush();
+  assert.equal(sent("/decisions").length, 1, "false changes nothing");
+  server.sensitive = true;
+  const before = server.requests.length;
+  await context({ user_id: "Jane Roe" }, async () => {
+    await agent();
+    server.sensitive = false;  // a later reply can't loosen it
+    await agent();
+  });
+  await flush();
+  const [first, ...rest] = server.requests.slice(before);
+  // The first start's context went before the reply said so (the server scrubs it); nothing after it carries any
+  assert.equal(first.path, "/api/runs/start");
+  assert.ok(rest.length && !JSON.stringify(rest).includes("Jane"), JSON.stringify(rest));
+  assert.deepEqual(sent("/api/runs/start").at(-1).body.context, { user_id: "" });
+  cloud();
+  await context({ user_id: "Jane Roe" }, agent);
+  assert.deepEqual(sent("/api/runs/start").at(-1).body.context, { user_id: "Jane Roe" }, "init sets it back");
 });
