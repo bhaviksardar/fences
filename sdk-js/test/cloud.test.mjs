@@ -12,7 +12,7 @@ console.warn = (m) => warnings.push(String(m));
 const server = { requests: [], budget: null, spent: 0, limits: null, notices: null, quarantine: false,
                  rejectKey: false, spansRoute: true, revokeAfterStart: false, checkpointReplies: [], refuseApprovals: false, echoSteps: false, dropNext: 0 };
 const reset = () => Object.assign(server, { requests: [], budget: null, spent: 0, limits: null, notices: null,
-                                             quarantine: false, rejectKey: false, spansRoute: true, sensitive: undefined, revokeAfterStart: false,
+                                             quarantine: false, rejectKey: false, spansRoute: true, sensitive: undefined, rateLimited: 0, revokeAfterStart: false,
                                              checkpointReplies: [], refuseApprovals: false, echoSteps: false, dropNext: 0 });
 const sent = (path) => server.requests.filter((r) => r.path.endsWith(path));
 let base, srv;
@@ -34,6 +34,11 @@ before(async () => {
       }
       server.requests.push({ path: req.url, body, sdk: req.headers["x-fences-sdk"], key: req.headers["x-api-key"] });
       const reply = (status, obj) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
+      if (server.rateLimited) {  // the next N calls, on any path, are over the server's rate limit
+        server.rateLimited -= 1;
+        res.writeHead(429, { "content-type": "application/json", "retry-after": "0" });
+        return res.end(JSON.stringify({ detail: "slow down" }));
+      }
       if (server.rejectKey || (server.revokeAfterStart && req.url !== "/api/runs/start")) {
         return reply(401, { detail: "Invalid or revoked API key" });
       }
@@ -568,4 +573,18 @@ test("feedback and outcome: label a run after it ended, as spans on it; checked 
   await flush();
   assert.deepEqual(sent("/spans").at(-1).body.spans[0].attributes, { "fences.feedback.outcome": "bad", "fences.feedback.reason": "wrong_code" });
   init({ localOnly: true });
+});
+
+test("429s don't open the breaker, and feedback and outcome labels are retried until delivered", async () => {
+  cloud();
+  const runId = await governed(async () => getActiveRun().runId, { budgetUsd: 1 })();
+  server.rateLimited = 5;  // the next run's start and its four checkpoints
+  await governed(async () => { for (let i = 0; i < 4; i++) await checkpoint(); }, { budgetUsd: 1 })();
+  assert.equal(sent("/checkpoint").length, 4, "every call still reaches the server: the breaker stayed closed");
+  server.rateLimited = 1;
+  fences.outcome(runId, "ticket_reopened", true);  // gets 429 once, then is delivered
+  await flush();
+  const spans = sent(`/api/runs/${runId}/spans`);
+  assert.equal(spans.length, 2);
+  assert.deepEqual(spans.at(-1).body.spans.map((s) => s.attributes["fences.outcome.value"]), [true]);
 });

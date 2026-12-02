@@ -6,6 +6,8 @@ import type { FencesClient } from "./client.js";
 import type { Span } from "./run.js";
 
 const SPAN_BATCH = 50;
+const LABELS = ["fences.feedback", "fences.outcome"];  // one-shot judgments of a run, sent once: retried until delivered
+const LABEL_TRIES = 7;  // about a minute of backoff (1, 2, 4 … 32 s), past the breaker's 30 s
 const MAX_QUEUED = 10_000;  // a slow server can't make a runaway agent eat memory; extra items are dropped
 type Item = { kind: "decision"; client: FencesClient; runId: string; body: Record<string, unknown> }
   | { kind: "span"; client: FencesClient; runId: string; span: Span };
@@ -38,7 +40,17 @@ async function drain(): Promise<void> {
       while (queue[0]?.kind === "span" && queue[0].runId === item.runId && batch.length < SPAN_BATCH) {
         batch.push((queue.shift() as Extract<Item, { kind: "span" }>).span);
       }
-      if (spansSupported && (await item.client.logSpans(item.runId, batch)).unsupported) {
+      if (!spansSupported) continue;
+      let resp = await item.client.logSpans(item.runId, batch);
+      const labels = batch.some((s) => LABELS.includes(s.name));
+      for (let n = 0; labels && retryable(resp) && n < LABEL_TRIES - 1; n++) {
+        const after = Number(resp.retry_after);  // absent, or an HTTP date: back off on our own
+        // ponytail: holds the outbox meanwhile; the server is pushing back anyway. Unref'd: it doesn't keep a script alive
+        await new Promise((ok) => setTimeout(ok, resp.retry_after != null && Number.isFinite(after) ? Math.min(Math.max(after, 0), 60) * 1000 : 1000 * 2 ** n).unref());
+        resp = await item.client.logSpans(item.runId, batch);
+      }
+      if (labels && retryable(resp)) console.warn(`agentfences: couldn't deliver feedback or outcome labels for run ${item.runId}; they're lost`);
+      if (resp.unsupported) {
         spansSupported = false;
         console.warn("agentfences: this Fences server doesn't accept tool and model call spans yet; " +
           "they're kept on the run locally but not sent");
@@ -46,3 +58,7 @@ async function drain(): Promise<void> {
     } catch { /* never let delivery break the agent */ }
   }
 }
+
+/** No answer, rate limited or a server error: worth another try. Not a 4xx like an unknown run. */
+const retryable = (resp: Record<string, unknown>): boolean =>
+  "network_error" in resp || resp.status === 429 || Number(resp.status ?? 0) >= 500;

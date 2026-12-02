@@ -373,7 +373,7 @@ agentfences.outcome(run_id, "ticket_reopened", True)
 agentfences.outcome(run_id, "qa_score", 0.62)
 ```
 
-`reason` and `key` are labels (1 to 40 of a-z, 0-9, `_ . -`); an outcome's value is a bool, a number or a string of up to 100 characters. They're sent as `fences.feedback` and `fences.outcome` spans on the run, in the background. With `capture="metadata"` the `note` stays in your process; reasons, keys and values are sent in every mode, like tags, so keep personal data out of them. TypeScript: `feedback(runId, "bad", { reason, note })`, `outcome(runId, key, value)`.
+`reason` and `key` are labels (1 to 40 of a-z, 0-9, `_ . -`); an outcome's value is a bool, a number or a string of up to 100 characters. They're sent as `fences.feedback` and `fences.outcome` spans on the run, in the background, and retried for about a minute if Fences is rate limiting or unreachable (honoring `Retry-After`); `flush()` before a short script exits. With `capture="metadata"` the `note` stays in your process; reasons, keys and values are sent in every mode, like tags, so keep personal data out of them. TypeScript: `feedback(runId, "bad", { reason, note })`, `outcome(runId, key, value)`.
 
 ### Local trace export
 
@@ -410,7 +410,7 @@ A rejected API key raises `agentfences.FencesAuthError` (a `PermissionError`) wh
 
 **When Fences is down.** Agents keep working, and keep their limits:
 
-- Each call to Fences times out after 3 seconds. After 3 failed calls in a row (no connection, a timeout, a 5xx, or a 429 on anything but the heartbeat), the SDK stops calling for about 30 seconds and then lets one call through to test the server (a circuit breaker). An outage costs at most a few slow steps, not 3 seconds on every step.
+- Each call to Fences times out after 3 seconds. After 3 failed calls in a row (no connection, a timeout or a 5xx; a 429 is the server pushing back, not an outage), the SDK stops calling for about 30 seconds and then lets one call through to test the server (a circuit breaker). An outage costs at most a few slow steps, not 3 seconds on every step.
 - Meanwhile checkpoints are enforced locally with the numbers the SDK last had (or end the run with `fences_unreachable` under `fail_closed=True`), guarded tools are blocked, approvals are denied, and heartbeats back off with jitter.
 - A checkpoint that hits a connection error is sent once more, with the same `step_id`, so the server counts it once. That's only on servers that show they deduplicate steps; a timeout is never retried.
 - Overshoot during a network split: up to one step per process for a limit the server enforces across processes (a daily cap shared with other runs, say), plus any model call that wasn't checked before it was sent. Guarded tools never overshoot: they're blocked.

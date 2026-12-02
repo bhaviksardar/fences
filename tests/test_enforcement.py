@@ -976,6 +976,34 @@ def check_masked_fields_never_leave_the_process():
         agentfences.init(local_only=True)
 
 
+def check_labels_survive_rate_limits():
+    """A 429 doesn't open the breaker (the server is up), and feedback/outcome labels are retried until delivered."""
+    import uuid
+    from agentfences import client as fences_client
+    hits = []
+
+    class Session:  # the HTTP layer only: GovClient's own handling of each reply is what's tested
+        def post(self, url, **kw):
+            hits.append(url.split("fences.invalid", 1)[1])
+            ok = len(hits) > 5  # the first five calls are rate limited
+            return NS(status_code=200 if ok else 429, ok=ok, headers={} if ok else {"Retry-After": "0"},
+                      json=lambda: {"ok": True} if ok else {"detail": "slow down"}, text="")
+    c = fences_client.GovClient("fc_test", "https://fences.invalid")
+    c._session = lambda: Session()
+    try:
+        for _ in range(4):
+            assert c.log_spans(str(uuid.uuid4()), [])["status"] == 429
+        assert c.breaker.allow(), "429s don't open the breaker"
+        agentfences.init(api_key="fc_test", endpoint="https://fences.invalid")
+        agentfences.core._client = c
+        run_id = str(uuid.uuid4())
+        agentfences.outcome(run_id, "ticket_reopened", True)  # gets 429 once, then is delivered
+        agentfences.flush()
+        assert hits[-2:] == [f"/api/runs/{run_id}/spans"] * 2, hits
+    finally:
+        agentfences.init(local_only=True)
+
+
 if __name__ == "__main__":
     agentfences.init(local_only=True)
     checks = [
@@ -990,7 +1018,7 @@ if __name__ == "__main__":
         check_network_partition, check_heartbeats_back_off_while_failing, check_checkpoint_releases_only_its_own_call,
         check_malformed_commands_keep_the_heartbeat, check_nested_stopped_runs_are_both_halted, check_halted_tool_is_charged,
         check_halted_run_cannot_call_the_model, check_metadata_mode_still_sends_guard_arguments,
-        check_masked_fields_never_leave_the_process,
+        check_masked_fields_never_leave_the_process, check_labels_survive_rate_limits,
     ]
     for check in checks:
         try:

@@ -12,6 +12,8 @@ from typing import Optional
 log = logging.getLogger("agentfences")
 
 SPAN_BATCH = 50
+LABELS = ("fences.feedback", "fences.outcome")  # one-shot judgments of a run, sent once: retried until delivered
+LABEL_TRIES = 7  # about a minute of backoff (1, 2, 4 … 32 s), past the breaker's 30 s
 MAX_QUEUED = 10_000  # a slow server can't make a runaway agent eat memory; extra items are dropped
 
 # Items: ("decision", client, payload) or ("span", client, run_id, span)
@@ -52,10 +54,34 @@ def _send(item, more: list):
     batch = [span]
     while more and more[0][0] == "span" and more[0][2] == run_id and len(batch) < SPAN_BATCH:
         batch.append(more.pop(0)[3])
-    if spans_supported and client.log_spans(run_id, batch).get("unsupported"):
+    if not spans_supported:
+        return
+    resp = client.log_spans(run_id, batch)
+    labels = any(s.get("name") in LABELS for s in batch)
+    for wait in (2 ** n for n in range(LABEL_TRIES - 1)):
+        if not (labels and _retryable(resp)):
+            break
+        after = _retry_after(resp)
+        time.sleep(wait if after is None else after)  # ponytail: holds the outbox meanwhile; the server is pushing back anyway
+        resp = client.log_spans(run_id, batch)
+    if labels and _retryable(resp):
+        log.warning("agentfences: couldn't deliver feedback or outcome labels for run %s; they're lost", run_id)
+    if resp.get("unsupported"):
         spans_supported = False
         log.warning("agentfences: this Fences server doesn't accept tool and model call events yet; "
                     "they're kept on the run locally but not sent")
+
+
+def _retryable(resp: dict) -> bool:
+    """No answer, rate limited or a server error: worth another try. Not a 4xx like an unknown run."""
+    return "network_error" in resp or resp.get("status") == 429 or (resp.get("status") or 0) >= 500
+
+
+def _retry_after(resp: dict) -> Optional[float]:
+    try:
+        return min(max(float(resp.get("retry_after")), 0.0), 60.0)
+    except (TypeError, ValueError):  # absent, or an HTTP date: back off on our own
+        return None
 
 
 def _work():

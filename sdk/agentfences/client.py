@@ -19,7 +19,7 @@ OPEN_S = 30.0         # how long calls are skipped once it's open (with jitter),
 class Breaker:
     """
     A circuit breaker: after FAILURES_TO_OPEN failed calls in a row (no connection, a timeout,
-    a 5xx, or a 429 on anything but the heartbeat), skip calls for about OPEN_S seconds, then let one through to test the server.
+    a 5xx), skip calls for about OPEN_S seconds, then let one through to test the server.
     While it's open a call fails at once instead of after the timeout: checkpoints are enforced
     locally and guarded tools are blocked, without adding seconds to every step.
     """
@@ -171,8 +171,8 @@ class GovClient:
         except ValueError as e:  # a payload JSON can't encode: not the server's fault
             self.breaker.record(True)
             return {"network_error": str(e)}
-        # A 429 on the heartbeat is its own budget, not an outage: it mustn't cut off checkpoints
-        self.breaker.record(resp.status_code < 500 and (resp.status_code != 429 or path == "/api/heartbeat"))
+        # A 429 is backpressure from a server that's up, not an outage: it mustn't cut off every other call
+        self.breaker.record(resp.status_code < 500)
         if 300 <= resp.status_code < 400:  # not followed: treated as no answer (guards fail closed, limits apply locally)
             return {"network_error": f"Fences answered with a redirect (HTTP {resp.status_code} to "
                                      f"{resp.headers.get('Location', '?')!r}), which isn't followed; check the endpoint"}
@@ -186,7 +186,10 @@ class GovClient:
         if optional:
             if resp.status_code in (404, 405) and detail in ("Not Found", "Method Not Allowed"):
                 return {"unsupported": True}
-            return body if resp.ok else {"ok": False, "status": resp.status_code}
+            if resp.ok:
+                return body
+            after = resp.headers.get("Retry-After") if resp.status_code == 429 else None
+            return {"ok": False, "status": resp.status_code, **({"retry_after": after} if after else {})}
         if resp.status_code in (401, 403):
             if start:
                 raise FencesAuthError(f"Fences API key rejected: {detail or resp.text[:200]}")

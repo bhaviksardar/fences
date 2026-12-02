@@ -1559,11 +1559,11 @@ def check_circuit_breaker():
         r = replies.pop(0)
         if isinstance(r, Exception):
             raise r
-        return NS(status_code=r, ok=r < 400, text="", json=lambda: {"ok": True})
+        return NS(status_code=r, ok=r < 400, text="", headers={}, json=lambda: {"ok": True})
     client._session = lambda: NS(post=post)
     call = lambda: client.checkpoint("r", 0, 1, 0, 0)
 
-    replies[:] = [requests.ConnectionError("refused"), 503, 429]  # each kind of failure counts
+    replies[:] = [requests.ConnectionError("refused"), 503, requests.Timeout("slow")]  # each kind of failure counts
     assert all("network_error" in call() for _ in range(FAILURES_TO_OPEN)) and len(tried) == 3
     assert call()["network_error"].startswith("Fences unreachable") and len(tried) == 3  # skipped: open
 
@@ -1581,9 +1581,9 @@ def check_circuit_breaker():
         call()
     assert client.breaker.failures == 0
 
-    replies[:] = [429] * 5  # heartbeats over their own budget don't cut off checkpoints
+    replies[:] = [429] * 5  # backpressure from a server that's up: on no path does it cut off the other calls
     for _ in range(5):
-        client.heartbeat([])
+        client.heartbeat([]) if len(tried) % 2 else call()
     assert client.breaker.failures == 0 and len(tried) == 15
 
 
