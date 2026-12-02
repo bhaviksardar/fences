@@ -4,6 +4,7 @@ the exception that ended it, and the redaction hook every outgoing event passes 
 """
 import contextlib
 import contextvars
+import dataclasses
 import json
 import logging
 import re
@@ -42,6 +43,15 @@ def masked(value, depth: int = 0):
     """The value with every field named in init(mask=) replaced by "[masked]", at any depth (dicts and lists)."""
     if not mask or depth > 20:  # ponytail: deeper than 20 levels is left as is
         return value
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):  # its repr would show every field
+        value = {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
+    elif isinstance(value, tuple) and hasattr(value, "_asdict"):  # a namedtuple
+        value = value._asdict()
+    elif callable(getattr(value, "model_dump", None)) and not isinstance(value, type):  # a pydantic model
+        try:
+            value = value.model_dump()
+        except Exception:
+            return MASKED  # can't see its fields, so none of it goes
     if isinstance(value, dict):
         return {k: MASKED if str(k).lower() in mask else masked(v, depth + 1) for k, v in value.items()}
     if isinstance(value, (list, tuple)):

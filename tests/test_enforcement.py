@@ -968,6 +968,28 @@ def check_masked_fields_never_leave_the_process():
         assert seen == [({"code": "A0427", "Address": "1 Main St", "crew": [{"ssn": "123"}]}, "Jane Roe")], "the tool gets the real values"
         span = next(e for e in server.of("event") if e["name"] == "execute_tool bill")
         sent = [g["arguments"] for g in server.guards if g["phase"] == "check"] + [server.approval_requests[-1]["reason"], span["attributes"]["gen_ai.tool.call.arguments"]]
+        import collections
+        import dataclasses
+        from agentfences import tools
+
+        @dataclasses.dataclass
+        class Claim:
+            code: str
+            patient_name: str
+        Pt = collections.namedtuple("Pt", "code patient_name")
+        for arg in (Claim("A0427", "Jane Roe"), Pt("A0427", "Jane Roe")):  # objects whose repr shows their fields
+            for text in (tools.items_summary([("claim", arg)]), tools.approval_text([("claim", arg)])):
+                assert "Jane" not in text and "A0427" in text and "[masked]" in text, text
+        try:
+            import pydantic
+        except ImportError:
+            pass
+        else:
+            class Model(pydantic.BaseModel):
+                code: str
+                patient_name: str
+            text = tools.approval_text([("claim", Model(code="A0427", patient_name="Jane Roe"))])
+            assert "Jane" not in text and "A0427" in text, text
         from agentfences import events  # LangChain and OpenAI Agents hand over JSON text
         assert events.masked_json('{"patient_name": "Jane", "n": 1}') == '{"patient_name": "[masked]", "n": 1}'
         assert events.masked_json("Jane Roe, 1 Main St") == "[masked]", "fields it can't find: none of it goes"

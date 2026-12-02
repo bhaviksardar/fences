@@ -537,5 +537,9 @@ test("mask: named fields are [masked] in the guard check, the approval request a
   const sent = [...server.guards.filter((g) => g.phase === "check").map((g) => g.arguments), server.approvals.at(-1).reason,
     span.attributes["gen_ai.tool.call.arguments"]];
   for (const t of sent) assert.ok(t.includes("[masked]") && t.includes("A0427") && !/Jane|Main St|123/.test(t), t);
+  const { argsSummary } = await import("../dist/tools.js");
+  class Patient { constructor() { this.code = "A0427"; this.patient_name = "Jane Roe"; this.seen = new Date(0); } }
+  const text = argsSummary([new Patient()]);  // a class instance's own fields; a Date stays a date
+  assert.ok(!text.includes("Jane") && text.includes("1970-01-01") && text.includes("[masked]"), text);
   init({ localOnly: true });
 });

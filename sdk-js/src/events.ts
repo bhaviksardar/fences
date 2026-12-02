@@ -27,6 +27,7 @@ export const MASKED = "[masked]";
 /** The value with every field named in init({ mask }) replaced by "[masked]", at any depth (objects and arrays). */
 export function masked(value: unknown, depth = 0): unknown {
   if (!mask.size || depth > 20 || value === null || typeof value !== "object") return value;  // ponytail: deeper than 20 is left as is
+  if (typeof (value as { toJSON?: unknown }).toJSON === "function") return value;  // a Date: JSON shows it as one value, not fields
   if (Array.isArray(value)) return value.map((v) => masked(v, depth + 1));
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mask.has(k.toLowerCase()) ? MASKED : masked(v, depth + 1)]));
 }

@@ -14,6 +14,7 @@ log = logging.getLogger("agentfences")
 SPAN_BATCH = 50
 LABELS = ("fences.feedback", "fences.outcome")  # one-shot judgments of a run, sent once: retried until delivered
 LABEL_TRIES = 7  # about a minute of backoff (1, 2, 4 … 32 s), past the breaker's 30 s
+LABEL_RETRY_S = 90.0  # however long the server's Retry-After asks for, the outbox isn't held longer
 MAX_QUEUED = 10_000  # a slow server can't make a runaway agent eat memory; extra items are dropped
 
 # Items: ("decision", client, payload) or ("span", client, run_id, span)
@@ -58,11 +59,12 @@ def _send(item, more: list):
         return
     resp = client.log_spans(run_id, batch)
     labels = any(s.get("name") in LABELS for s in batch)
+    give_up = time.monotonic() + LABEL_RETRY_S
     for wait in (2 ** n for n in range(LABEL_TRIES - 1)):
-        if not (labels and _retryable(resp)):
+        if not (labels and _retryable(resp)) or time.monotonic() >= give_up:
             break
         after = _retry_after(resp)
-        time.sleep(wait if after is None else after)  # ponytail: holds the outbox meanwhile; the server is pushing back anyway
+        time.sleep(min(wait if after is None else after, max(give_up - time.monotonic(), 0)))  # ponytail: holds the outbox meanwhile; the server is pushing back anyway
         resp = client.log_spans(run_id, batch)
     if labels and _retryable(resp):
         log.warning("agentfences: couldn't deliver feedback or outcome labels for run %s; they're lost", run_id)

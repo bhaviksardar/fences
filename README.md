@@ -353,7 +353,7 @@ agentfences.init(api_key="fc_...", endpoint="https://...", capture="metadata", e
 
 It runs before the `redact` hook, which sees only what it kept, so the two work together and a hook can't send back what was dropped. Two things still go out as they do today, because Fences needs them to work: a guarded tool's check carries its arguments (dashboard rules match on them), and an approval request carries its reason (the person approving reads it). Use the `redact` hook to change or drop the guard's arguments, and keep approval reasons free of personal data. The default, `capture="full"`, sends everything as before.
 
-To keep named fields out of those too, mask them. They're sent as `"[masked]"` (at any depth, any case) in a guarded tool's check, an approval request and `tool_arguments="full"` spans, while the tool itself still gets the real values:
+To keep named fields out of those too, mask them. They're sent as `"[masked]"` (at any depth, any case, inside dicts, lists, dataclasses, namedtuples and pydantic models) in a guarded tool's check, an approval request and `tool_arguments="full"` spans, while the tool itself still gets the real values:
 
 ```python
 agentfences.init(api_key="fc_...", capture="metadata", mask=["patient_name", "dob", "address"])

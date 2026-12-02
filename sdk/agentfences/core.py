@@ -727,7 +727,8 @@ def outcome(run_id: str, key: str, value):
     """
     if not (isinstance(key, str) and events.is_label(key)):
         raise ValueError(f"key must be 1 to 40 of a-z, 0-9, _ . -, not {key!r}")
-    if not (isinstance(value, (bool, int, float)) and math.isfinite(value) or isinstance(value, str) and len(value) <= events.MAX_TAG_VALUE):
+    if not (isinstance(value, (bool, int)) or isinstance(value, float) and math.isfinite(value)
+            or isinstance(value, str) and len(value) <= events.MAX_TAG_VALUE):
         raise ValueError(f"value must be a bool, a finite number or a string of at most {events.MAX_TAG_VALUE} characters, not {value!r}")
     _label_span(run_id, "fences.outcome", {"fences.outcome.key": key, "fences.outcome.value": value})
 

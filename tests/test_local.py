@@ -639,6 +639,7 @@ def check_feedback_and_outcomes():
         else:
             raise AssertionError("should be refused")
     agentfences.feedback(str(uuid.uuid4()), "good")  # local mode: nothing to send, no error
+    agentfences.outcome(str(uuid.uuid4()), "rows", 10 ** 400)  # a big int is a number, not an overflow
 
     @governed(budget_usd=1)
     def agent():
