@@ -353,6 +353,28 @@ agentfences.init(api_key="fc_...", endpoint="https://...", capture="metadata", e
 
 It runs before the `redact` hook, which sees only what it kept, so the two work together and a hook can't send back what was dropped. Two things still go out as they do today, because Fences needs them to work: a guarded tool's check carries its arguments (dashboard rules match on them), and an approval request carries its reason (the person approving reads it). Use the `redact` hook to change or drop the guard's arguments, and keep approval reasons free of personal data. The default, `capture="full"`, sends everything as before.
 
+To keep named fields out of those too, mask them. They're sent as `"[masked]"` (at any depth, any case, inside dicts, lists, dataclasses, namedtuples and pydantic models) in a guarded tool's check, an approval request and `tool_arguments="full"` spans, while the tool itself still gets the real values:
+
+```python
+agentfences.init(api_key="fc_...", capture="metadata", mask=["patient_name", "dob", "address"])
+```
+
+If your team is marked sensitive in the Fences dashboard's Settings, the SDK switches to `capture="metadata"` from that team's first run start reply on, whatever `init` says (nothing from the server can loosen it). Set `capture="metadata"` in code as well: the very first run start's context goes out before the reply arrives (the server scrubs it).
+
+TypeScript: `mask: ["patient_name", ...]`, for fields of object arguments. Masking runs before the `redact` hook. Arguments given as text that isn't a JSON object (some LangChain tools) are sent as `"[masked]"` whole when a mask is set.
+
+### Feedback and outcomes
+
+Label a run from your own code once you know how it went: a user's thumbs-down, a reviewer's verdict, or a business result that lands hours later. Both work after the run ended, from any process, given its id (`get_active_run().run_id` while it runs):
+
+```python
+agentfences.feedback(run_id, "bad", reason="wrong_code", note="billed A0429, chart says A0427")
+agentfences.outcome(run_id, "ticket_reopened", True)
+agentfences.outcome(run_id, "qa_score", 0.62)
+```
+
+`reason` and `key` are labels (1 to 40 of a-z, 0-9, `_ . -`); an outcome's value is a bool, a number or a string of up to 100 characters. They're sent as `fences.feedback` and `fences.outcome` spans on the run, in the background, and retried for about a minute if Fences is rate limiting or unreachable (honoring `Retry-After`); `flush()` before a short script exits. With `capture="metadata"` the `note` stays in your process; reasons, keys and values are sent in every mode, like tags, so keep personal data out of them. TypeScript: `feedback(runId, "bad", { reason, note })`, `outcome(runId, key, value)`.
+
 ### Local trace export
 
 `export="file:///path/to/dir"` (from 0.10.0) also writes every event that leaves the process, as sent (after `capture` and the `redact` hook), as JSON lines to `{dir}/{agent}/{YYYY-MM-DD}.jsonl` (UTC date): one line per run start, span, decision and run end, each with its `run_id`. It works in `local_only=True` mode too, so you can keep a trace without a server:
@@ -388,7 +410,7 @@ A rejected API key raises `agentfences.FencesAuthError` (a `PermissionError`) wh
 
 **When Fences is down.** Agents keep working, and keep their limits:
 
-- Each call to Fences times out after 3 seconds. After 3 failed calls in a row (no connection, a timeout, a 5xx, or a 429 on anything but the heartbeat), the SDK stops calling for about 30 seconds and then lets one call through to test the server (a circuit breaker). An outage costs at most a few slow steps, not 3 seconds on every step.
+- Each call to Fences times out after 3 seconds. After 3 failed calls in a row (no connection, a timeout or a 5xx; a 429 is the server pushing back, not an outage), the SDK stops calling for about 30 seconds and then lets one call through to test the server (a circuit breaker). An outage costs at most a few slow steps, not 3 seconds on every step.
 - Meanwhile checkpoints are enforced locally with the numbers the SDK last had (or end the run with `fences_unreachable` under `fail_closed=True`), guarded tools are blocked, approvals are denied, and heartbeats back off with jitter.
 - A checkpoint that hits a connection error is sent once more, with the same `step_id`, so the server counts it once. That's only on servers that show they deduplicate steps; a timeout is never retried.
 - Overshoot during a network split: up to one step per process for a limit the server enforces across processes (a daily cap shared with other runs, say), plus any model call that wasn't checked before it was sent. Guarded tools never overshoot: they're blocked.

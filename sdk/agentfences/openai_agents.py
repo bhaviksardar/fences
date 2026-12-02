@@ -23,7 +23,7 @@ from typing import Any, Optional
 from agents import RunHooks, Runner
 from agents.models import get_default_model
 
-from . import core, precheck
+from . import core, events, precheck
 from .exceptions import FencesStop
 from .spans import names_of, record_llm_call, record_tool_call
 
@@ -77,7 +77,7 @@ class FencesRunHooks(RunHooks):
             names = names_of(json.loads(args)) if args else None  # the model's arguments, as JSON
         except ValueError:
             names = None
-        record_tool_call(getattr(context, "tool_name", None) or getattr(tool, "name", "tool"), args, t0,
+        record_tool_call(getattr(context, "tool_name", None) or getattr(tool, "name", "tool"), events.masked_json(args), t0,
                          call_id=getattr(context, "tool_call_id", None), integration="openai-agents", arg_names=names)
 
 

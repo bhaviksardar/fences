@@ -97,6 +97,12 @@ export interface InitOptions {
    * date), in local and cloud mode. Written in the background with Node's fs; a failed write warns once.
    */
   export?: string;
+  /**
+   * Field names (any depth, any case) sent as "[masked]" wherever a tool call's argument values would go:
+   * a guarded tool's check, an approval request and toolArguments "full" spans. The tool still gets the
+   * real values. Masking happens before the redact hook. Only named fields (object arguments) can be masked.
+   */
+  mask?: string[];
 }
 
 let client: FencesClient | null = null;
@@ -115,7 +121,7 @@ function checkOnBreach(value: unknown): "hold" | null {
 export function init(options: InitOptions = {}): void {
   setToolArguments(options.toolArguments ?? "names");
   setCustomPrices(options.prices);
-  events.configure(options.environment, options.release, options.redact, options.capture ?? "full");
+  events.configure(options.environment, options.release, options.redact, options.capture ?? "full", options.mask ?? []);
   localOnly = !!options.localOnly;
   failClosed = !!options.failClosed;
   defaultOnBreach = checkOnBreach(options.onBreach);
@@ -215,12 +221,12 @@ export function governed<A extends unknown[], R>(
       throw e;
     } finally {
       run.control.onCancel = null;  // first, so a late cancel can't land after the call is over
-      await endRun(run, ...outcome(run, failed, error));
+      await endRun(run, ...runOutcome(run, failed, error));
     }
   };
 }
 
-function outcome(run: Run, failed: boolean, error: unknown): [string, string | null] {
+function runOutcome(run: Run, failed: boolean, error: unknown): [string, string | null] {
   if (!failed) return [run.lastBreach ? "breached" : "success", null];
   if (error instanceof FencesStop) return ["breached", null];  // halted after a stop it missed (stopGraceS)
   run.exception = events.exceptionInfo(error);
@@ -248,6 +254,7 @@ async function startRun(agentName: string, limits: Limits, tags: Record<string, 
   if (client) {
     const resp = await client.startRun(body);
     if (resp.quarantined) throw new AgentQuarantined(agentName, resp.detail);
+    if (resp.sensitive === true) events.tighten();  // process-wide: one API key, one team
     // The server caps limits at the agent's ceilings: enforce the same numbers if it becomes unreachable later
     // A null budget (unlimited) is taken only for a run whose code set none: a reply can't lift a budget from the code
     const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -439,6 +446,58 @@ export function fallback(fromModel: string, toModel: string, reason?: unknown): 
   }
   recordSpan(`fallback ${fromModel}→${toModel}`, 0, {
     "fences.fallback.from": String(fromModel), "fences.fallback.to": String(toModel), "fences.fallback.reason": why });
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A span on a run that may have ended, or run in another process: sent to the server, written to the export. */
+function labelSpan(runId: string, name: string, attributes: Record<string, unknown>): void {
+  if (typeof runId !== "string" || !UUID.test(runId)) {
+    throw new RangeError(`runId must be a run's id (getActiveRun().runId), not ${JSON.stringify(runId)}`);
+  }
+  const now = Date.now() / 1000;
+  const attrs = Object.fromEntries(Object.entries(attributes).filter(([, v]) => v !== null && v !== undefined));
+  const sent = events.redact({ type: "span", name, start_ts: now, end_ts: now, status: "ok", attributes: attrs });
+  if (!sent) return;
+  exporter.write("_labels", runId, sent);  // its agent isn't known here
+  const { type: _, ...span } = sent;
+  if (client !== null && outbox.spansSupported) outbox.enqueue({ kind: "span", client, runId, span: span as unknown as Span });
+}
+
+/**
+ * Label a run good or bad, from your own code (a thumbs-down, a reviewer's verdict), any time after it
+ * started, from any process:
+ *
+ *     feedback(runId, "bad", { reason: "wrong_code", note: "billed A0429, chart says A0427" });
+ *
+ * reason: a label (1 to 40 of a-z, 0-9, _ . -). note: free text (up to 1000 characters), not sent with
+ * capture "metadata". A `fences.feedback` span on the run; local mode sends nothing.
+ */
+export function feedback(runId: string, outcome: "good" | "bad", opts: { reason?: string; note?: string } = {}): void {
+  if (outcome !== "good" && outcome !== "bad") throw new RangeError(`outcome must be "good" or "bad", not ${JSON.stringify(outcome)}`);
+  if (opts.reason !== undefined && !(typeof opts.reason === "string" && events.isLabel(opts.reason))) {
+    throw new RangeError(`reason must be 1 to 40 of a-z, 0-9, _ . -, not ${JSON.stringify(opts.reason)}`);
+  }
+  labelSpan(runId, "fences.feedback", { "fences.feedback.outcome": outcome, "fences.feedback.reason": opts.reason,
+    "fences.feedback.note": opts.note === undefined ? undefined : String(opts.note).slice(0, 1000) });
+}
+
+/**
+ * Link a business outcome to a run, when it's known (often hours later):
+ *
+ *     outcome(runId, "ticket_reopened", true);
+ *     outcome(runId, "qa_score", 0.62);
+ *
+ * key: a label (1 to 40 of a-z, 0-9, _ . -). value: a boolean, a number or a string of up to 100 characters,
+ * sent in every capture mode like a tag, so keep it free of personal data. A `fences.outcome` span on the run.
+ */
+export function outcome(runId: string, key: string, value: boolean | number | string): void {
+  if (typeof key !== "string" || !events.isLabel(key)) throw new RangeError(`key must be 1 to 40 of a-z, 0-9, _ . -, not ${JSON.stringify(key)}`);
+  if (!(typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))
+        || (typeof value === "string" && value.length <= events.MAX_TAG_VALUE))) {
+    throw new RangeError(`value must be a boolean, a finite number or a string of at most ${events.MAX_TAG_VALUE} characters, not ${JSON.stringify(value)}`);
+  }
+  labelSpan(runId, "fences.outcome", { "fences.outcome.key": key, "fences.outcome.value": value });
 }
 
 /**

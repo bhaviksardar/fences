@@ -8,6 +8,7 @@ import atexit
 import functools
 import inspect
 import logging
+import math
 import threading
 import time
 import uuid
@@ -57,6 +58,7 @@ def init(
     capture: str = "full",
     tags: Optional[dict] = None,
     export: Optional[str] = None,
+    mask: Optional[list] = None,
 ):
     """
     Initialize Fences. Call once at startup before using @governed.
@@ -112,6 +114,11 @@ never halts.
     tool's check and an approval request still send the values, which rules and approvers need;
     the redact hook can change or drop them.
 
+    mask=["patient_name", "address"]: those argument and field names (any depth, any case) are sent as
+    "[masked]" wherever a tool call's argument values would go: a guarded tool's check, an approval
+    request and tool_arguments="full" spans. The tool itself still gets the real values. Masking
+    happens before the redact hook; JSON arguments that can't be parsed aren't sent at all.
+
     capture="metadata" sends nothing the agent or its users wrote, for regulated data (health, finance):
     run context keeps its keys but not their values (environment, release and tags stay); a decision
     is sent only as a fences.decision span with its length; errors keep their type, category and
@@ -138,7 +145,7 @@ never halts.
         raise ValueError(f"tool_arguments must be one of {spans.TOOL_ARGUMENTS}, not {tool_arguments!r}")
     spans.tool_arguments = tool_arguments
     set_custom_prices(prices)
-    events.configure(environment, release, redact, capture)
+    events.configure(environment, release, redact, capture, mask)
     _export.configure(export)
     if instrument:
         from .instrument import instrument as patch_clients
@@ -395,6 +402,8 @@ def _start_run(agent_name, budget_usd, max_iterations, max_duration_ms, max_toke
             raise AgentQuarantined(agent_name, resp.get("detail"))
         # The server caps limits at the agent's ceilings: enforce the same numbers if it becomes unreachable later
         # A null budget (unlimited) is taken only for a run whose code set none: a reply can't lift a budget from the code
+        if resp.get("sensitive") is True:  # the team is marked sensitive: metadata only from here on, whatever init said
+            events.capture = "metadata"  # process-wide (one API key, one team); only init() sets it back
         limits = resp.get("limits")
         control.adopt(run, limits if isinstance(limits, dict) else {}, control.LIMIT_FIELDS, null_budget=budget_usd is None)
         for n in resp.get("notices") if isinstance(resp.get("notices"), list) else ():
@@ -669,6 +678,59 @@ def _span(run: RunState, name: str, elapsed_s: float, attributes: dict, error: O
 
 
 atexit.register(flush)
+
+
+def _label_span(run_id: str, name: str, attrs: dict):
+    """A span on a run that may have ended, or run in another process: sent to the server, written to the export."""
+    try:
+        uuid.UUID(str(run_id))
+    except ValueError:
+        raise ValueError(f"run_id must be a run's id (get_active_run().run_id), not {run_id!r}") from None
+    now = time.time()
+    sent = events.redact({"type": "span", "name": name, "start_ts": now, "end_ts": now, "status": "ok",
+                          "attributes": {k: v for k, v in attrs.items() if v is not None}})
+    if not sent:
+        return
+    _export.write("_labels", str(run_id), sent)  # its agent isn't known here
+    sent.pop("type", None)
+    if _client is not None and outbox.spans_supported:
+        outbox.put_span(_client, str(run_id), sent)
+
+
+def feedback(run_id: str, outcome: str, reason: Optional[str] = None, note: Optional[str] = None):
+    """
+    Label a run good or bad, from your own code (a thumbs-down, a reviewer's verdict), any time after it
+    started, from any process:
+
+        agentfences.feedback(run_id, "bad", reason="wrong_code", note="billed A0429, chart says A0427")
+
+    outcome: "good" or "bad". reason: a label (1 to 40 of a-z, 0-9, _ . -). note: free text (up to 1000
+    characters), not sent with capture="metadata". A `fences.feedback` span on the run; local mode sends nothing.
+    """
+    if outcome not in ("good", "bad"):
+        raise ValueError(f'outcome must be "good" or "bad", not {outcome!r}')
+    if reason is not None and not (isinstance(reason, str) and events.is_label(reason)):
+        raise ValueError(f"reason must be 1 to 40 of a-z, 0-9, _ . -, not {reason!r}")
+    _label_span(run_id, "fences.feedback", {"fences.feedback.outcome": outcome, "fences.feedback.reason": reason,
+                                            "fences.feedback.note": None if note is None else str(note)[:1000]})
+
+
+def outcome(run_id: str, key: str, value):
+    """
+    Link a business outcome to a run, when it's known (often hours later):
+
+        agentfences.outcome(run_id, "ticket_reopened", True)
+        agentfences.outcome(run_id, "qa_score", 0.62)
+
+    key: a label (1 to 40 of a-z, 0-9, _ . -). value: a bool, a number or a string of up to 100 characters,
+    sent in every capture mode like a tag, so keep it free of personal data. A `fences.outcome` span on the run.
+    """
+    if not (isinstance(key, str) and events.is_label(key)):
+        raise ValueError(f"key must be 1 to 40 of a-z, 0-9, _ . -, not {key!r}")
+    if not (isinstance(value, (bool, int)) or isinstance(value, float) and math.isfinite(value)
+            or isinstance(value, str) and len(value) <= events.MAX_TAG_VALUE):
+        raise ValueError(f"value must be a bool, a finite number or a string of at most {events.MAX_TAG_VALUE} characters, not {value!r}")
+    _label_span(run_id, "fences.outcome", {"fences.outcome.key": key, "fences.outcome.value": value})
 
 
 def fallback(from_model: str, to_model: str, reason=None):

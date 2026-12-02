@@ -20,6 +20,17 @@ let redactFailed = false;
 export type Capture = "full" | "metadata";
 /** init({ capture }): "metadata" sends nothing the agent or its users wrote. */
 export let capture: Capture = "full";
+/** init({ mask: [...] }): field names (lowercased) whose values never leave the process. */
+export let mask: ReadonlySet<string> = new Set();
+export const MASKED = "[masked]";
+
+/** The value with every field named in init({ mask }) replaced by "[masked]", at any depth (objects and arrays). */
+export function masked(value: unknown, depth = 0): unknown {
+  if (!mask.size || depth > 20 || value === null || typeof value !== "object") return value;  // ponytail: deeper than 20 is left as is
+  if (typeof (value as { toJSON?: unknown }).toJSON === "function") return value;  // a Date: JSON shows it as one value, not fields
+  if (Array.isArray(value)) return value.map((v) => masked(v, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mask.has(k.toLowerCase()) ? MASKED : masked(v, depth + 1)]));
+}
 
 const warned = new Set<string>();
 /** Log a warning once per key per process. */
@@ -29,8 +40,18 @@ export function warnOnce(key: string, message: string): void {
   console.warn(`agentfences: ${message}`);
 }
 
-export function configure(environment?: string, release?: string, redact?: RedactHook, capture_: unknown = "full"): void {
+/** The team is marked sensitive (a run start reply): metadata only from here on, whatever init said. Only init() sets it back. */
+export function tighten(): void {
+  capture = "metadata";
+}
+
+export function configure(environment?: string, release?: string, redact?: RedactHook, capture_: unknown = "full",
+                          mask_: unknown = []): void {
   if (capture_ !== "full" && capture_ !== "metadata") throw new TypeError(`capture must be "full" or "metadata", not ${JSON.stringify(capture_)}`);
+  if (!Array.isArray(mask_) || !mask_.every((m) => typeof m === "string" && m)) {
+    throw new TypeError(`mask must be an array of field names, not ${JSON.stringify(mask_)}`);
+  }
+  mask = new Set(mask_.map((m: string) => m.toLowerCase()));
   capture = capture_;
   for (const k of Object.keys(processContext)) delete processContext[k];
   if (environment) processContext.environment = environment.slice(0, MAX_CONTEXT_VALUE);
@@ -67,6 +88,9 @@ export const MAX_TAG_VALUE = 100;
 const TAG_KEY = /^[a-z0-9_.-]{1,40}$/;
 
 /** init({ tags }) and governed(fn, { tags }): up to 20 keys of a-z, 0-9, _ . - (40 at most), string values of 100 at most. */
+/** 1 to 40 of a-z, 0-9, _ . -: a tag key, a feedback reason, an outcome key. */
+export const isLabel = (text: string): boolean => TAG_KEY.test(text);
+
 export function checkTags(tags: unknown): Record<string, string> {
   if (tags === undefined || tags === null) return {};
   if (typeof tags !== "object" || Array.isArray(tags)) throw new TypeError(`tags must be an object, not ${JSON.stringify(tags)}`);
@@ -190,7 +214,8 @@ export function exceptionInfo(e: unknown): ExceptionInfo {
 }
 
 // capture "metadata": span attributes that carry what the agent, its users or its tools wrote
-const FREE_TEXT = ["fences.error.message", "gen_ai.tool.call.arguments", "fences.approval.reason", "fences.approval.note"];
+const FREE_TEXT = ["fences.error.message", "gen_ai.tool.call.arguments", "fences.approval.reason", "fences.approval.note",
+  "fences.feedback.note"];
 const CATEGORIES = new Set<unknown>(["rate_limit", "overloaded", "timeout", "auth", "bad_request", "server", "network", "cancelled",
   "blocked", "tool_error", "model_error", "unknown"]);
 

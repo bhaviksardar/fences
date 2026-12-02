@@ -12,7 +12,7 @@ const OPEN_MS = 30_000;             // how long calls are skipped once it's open
 
 /**
  * A circuit breaker: after FAILURES_TO_OPEN failed calls in a row (no connection, a timeout, a 5xx,
- * or a 429 on anything but the heartbeat), skip calls for about 30 seconds, then let one through to test the server. While it's open
+ * skip calls for about 30 seconds, then let one through to test the server. While it's open
  * a call fails at once instead of after the timeout: checkpoints are enforced locally and guarded
  * tools are blocked, without adding seconds to every step.
  */
@@ -110,8 +110,8 @@ export class FencesClient {
       this.breaker.record(false);
       return { network_error: String(e) };
     }
-    // A 429 on the heartbeat is its own budget, not an outage: it mustn't cut off checkpoints
-    this.breaker.record(resp.status < 500 && (resp.status !== 429 || path === "/api/heartbeat"));
+    // A 429 is backpressure from a server that's up, not an outage: it mustn't cut off every other call
+    this.breaker.record(resp.status < 500);
     if (resp.type === "opaqueredirect" || (resp.status >= 300 && resp.status < 400)) {  // not followed: treated as no answer
       return { network_error: `Fences answered with a redirect (HTTP ${resp.status} to ${JSON.stringify(resp.headers.get("location") ?? "?")}), ` +
         "which isn't followed; check the endpoint" };
@@ -127,7 +127,9 @@ export class FencesClient {
       if ((resp.status === 404 || resp.status === 405) && (detail === "Not Found" || detail === "Method Not Allowed")) {
         return { unsupported: true };
       }
-      return resp.ok ? body : { ok: false, status: resp.status };
+      if (resp.ok) return body;
+      const after = resp.status === 429 ? resp.headers.get("retry-after") : null;
+      return { ok: false, status: resp.status, ...(after ? { retry_after: after } : {}) };
     }
     if (resp.status === 401 || resp.status === 403) {
       if (start) throw new FencesAuthError(`Fences API key rejected: ${detail || text.slice(0, 200)}`);

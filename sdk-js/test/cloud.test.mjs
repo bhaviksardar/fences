@@ -12,7 +12,7 @@ console.warn = (m) => warnings.push(String(m));
 const server = { requests: [], budget: null, spent: 0, limits: null, notices: null, quarantine: false,
                  rejectKey: false, spansRoute: true, revokeAfterStart: false, checkpointReplies: [], refuseApprovals: false, echoSteps: false, dropNext: 0 };
 const reset = () => Object.assign(server, { requests: [], budget: null, spent: 0, limits: null, notices: null,
-                                             quarantine: false, rejectKey: false, spansRoute: true, revokeAfterStart: false,
+                                             quarantine: false, rejectKey: false, spansRoute: true, sensitive: undefined, rateLimited: 0, revokeAfterStart: false,
                                              checkpointReplies: [], refuseApprovals: false, echoSteps: false, dropNext: 0 });
 const sent = (path) => server.requests.filter((r) => r.path.endsWith(path));
 let base, srv;
@@ -34,6 +34,11 @@ before(async () => {
       }
       server.requests.push({ path: req.url, body, sdk: req.headers["x-fences-sdk"], key: req.headers["x-api-key"] });
       const reply = (status, obj) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
+      if (server.rateLimited) {  // the next N calls, on any path, are over the server's rate limit
+        server.rateLimited -= 1;
+        res.writeHead(429, { "content-type": "application/json", "retry-after": "0" });
+        return res.end(JSON.stringify({ detail: "slow down" }));
+      }
       if (server.rejectKey || (server.revokeAfterStart && req.url !== "/api/runs/start")) {
         return reply(401, { detail: "Invalid or revoked API key" });
       }
@@ -43,6 +48,7 @@ before(async () => {
         const r = { ok: true };
         if (server.limits) r.limits = server.limits;
         if (server.notices) r.notices = server.notices;
+        if (server.sensitive !== undefined) r.sensitive = server.sensitive;
         return reply(200, r);
       }
       if (req.url.endsWith("/checkpoint") && server.checkpointReplies.length) {
@@ -512,4 +518,73 @@ test("export: an agent's name can't climb out of the export directory", async (t
   await flush();
   assert.deepEqual(fs.readdirSync(base).sort(), [".._.._evil", "_"]);
   init({ localOnly: true });
+});
+
+test("a team marked sensitive: from its start reply on, metadata only; no reply loosens it, init does", async () => {
+  cloud();
+  const agent = governed(async function chartAgent() {
+    logDecision("Jane Roe's chart says A0427", "code");
+    fences.fallback("gpt-4o", "gpt-4o-mini", "Jane Roe");
+  }, { budgetUsd: 1 });
+  server.sensitive = false;
+  await agent();
+  await flush();
+  assert.equal(sent("/decisions").length, 1, "false changes nothing");
+  server.sensitive = true;
+  const before = server.requests.length;
+  await context({ user_id: "Jane Roe" }, async () => {
+    await agent();
+    server.sensitive = false;  // a later reply can't loosen it
+    await agent();
+  });
+  await flush();
+  const [first, ...rest] = server.requests.slice(before);
+  // The first start's context went before the reply said so (the server scrubs it); nothing after it carries any
+  assert.equal(first.path, "/api/runs/start");
+  assert.ok(rest.length && !JSON.stringify(rest).includes("Jane"), JSON.stringify(rest));
+  assert.deepEqual(sent("/api/runs/start").at(-1).body.context, { user_id: "" });
+  cloud();
+  await context({ user_id: "Jane Roe" }, agent);
+  assert.deepEqual(sent("/api/runs/start").at(-1).body.context, { user_id: "Jane Roe" }, "init sets it back");
+});
+
+test("feedback and outcome: label a run after it ended, as spans on it; checked first", async () => {
+  const id = "0b7e7c38-5c1d-4d0e-9a0b-0d6c2f1e9a11";
+  for (const call of [() => fences.feedback("not-a-run", "bad"), () => fences.feedback(id, "meh"),
+    () => fences.feedback(id, "bad", { reason: "Wrong code" }), () => fences.outcome(id, "QA failed", true),
+    () => fences.outcome(id, "qa", null), () => fences.outcome(id, "qa", NaN), () => fences.outcome(id, "qa", "x".repeat(101))]) {
+    assert.throws(call, RangeError);
+  }
+  init({ localOnly: true });
+  fences.feedback(id, "good");  // local mode: nothing to send, no error
+  cloud();
+  const runId = await governed(async () => getActiveRun().runId, { budgetUsd: 1 })();
+  fences.feedback(runId, "bad", { reason: "wrong_code", note: "billed A0429, chart says A0427" });
+  fences.outcome(runId, "ticket_reopened", true);
+  fences.outcome(runId, "qa_score", 0.62);
+  await flush();
+  const spans = sent(`/api/runs/${runId}/spans`).flatMap((r) => r.body.spans);
+  assert.deepEqual(spans.map((s) => [s.name, s.attributes]), [
+    ["fences.feedback", { "fences.feedback.outcome": "bad", "fences.feedback.reason": "wrong_code", "fences.feedback.note": "billed A0429, chart says A0427" }],
+    ["fences.outcome", { "fences.outcome.key": "ticket_reopened", "fences.outcome.value": true }],
+    ["fences.outcome", { "fences.outcome.key": "qa_score", "fences.outcome.value": 0.62 }]]);
+  cloud({ capture: "metadata" });
+  fences.feedback(runId, "bad", { reason: "wrong_code", note: "Jane Roe's chart" });
+  await flush();
+  assert.deepEqual(sent("/spans").at(-1).body.spans[0].attributes, { "fences.feedback.outcome": "bad", "fences.feedback.reason": "wrong_code" });
+  init({ localOnly: true });
+});
+
+test("429s don't open the breaker, and feedback and outcome labels are retried until delivered", async () => {
+  cloud();
+  const runId = await governed(async () => getActiveRun().runId, { budgetUsd: 1 })();
+  server.rateLimited = 5;  // the next run's start and its four checkpoints
+  await governed(async () => { for (let i = 0; i < 4; i++) await checkpoint(); }, { budgetUsd: 1 })();
+  assert.equal(sent("/checkpoint").length, 4, "every call still reaches the server: the breaker stayed closed");
+  server.rateLimited = 1;
+  fences.outcome(runId, "ticket_reopened", true);  // gets 429 once, then is delivered
+  await flush();
+  const spans = sent(`/api/runs/${runId}/spans`);
+  assert.equal(spans.length, 2);
+  assert.deepEqual(spans.at(-1).body.spans.map((s) => s.attributes["fences.outcome.value"]), [true]);
 });

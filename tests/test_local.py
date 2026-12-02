@@ -288,6 +288,8 @@ class RecordingClient:
         self.quarantine = False
         self.start_limits = None  # what run start answers with as the effective limits
         self.start_notices = None
+        self.span_runs = []
+        self.sensitive = None  # the team's sensitivity setting, sent with the run start reply
         self.heartbeat_commands, self.checkpoint_commands = [], []  # handed out on the next call
         self.beats, self.approval_requests = [], []
         self.acks, self.lose_acks = [], False  # acks received; lose the next heartbeat that carries some
@@ -301,6 +303,8 @@ class RecordingClient:
             resp["limits"] = self.start_limits
         if self.start_notices:
             resp["notices"] = self.start_notices
+        if self.sensitive is not None:
+            resp["sensitive"] = self.sensitive
         return resp
 
     def checkpoint(self, *args, **kwargs):
@@ -337,6 +341,7 @@ class RecordingClient:
         if not self.events_supported:
             return {"unsupported": True}
         self.batches.append(len(spans))
+        self.span_runs.extend(run_id for _ in spans)
         self.sent.extend(("event", e) for e in spans)
         return {"ok": True}
 
@@ -619,6 +624,48 @@ def check_fallback():
     assert "fences.fallback.reason" not in a[3] and all(s["status"] == "ok" and "gen_ai.operation.name" not in s["attributes"] for s in spans)
 
 
+def check_feedback_and_outcomes():
+    """feedback() and outcome(): label a run after it ended, as a span on it; checked first, sent in the background."""
+    import uuid
+    bad = [lambda: agentfences.feedback("not-a-run", "bad"), lambda: agentfences.feedback(str(uuid.uuid4()), "meh"),
+           lambda: agentfences.feedback(str(uuid.uuid4()), "bad", reason="Wrong code"),
+           lambda: agentfences.outcome(str(uuid.uuid4()), "QA failed", True), lambda: agentfences.outcome(str(uuid.uuid4()), "qa", None),
+           lambda: agentfences.outcome(str(uuid.uuid4()), "qa", float("nan")), lambda: agentfences.outcome(str(uuid.uuid4()), "qa", "x" * 101)]
+    for call in bad:
+        try:
+            call()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("should be refused")
+    agentfences.feedback(str(uuid.uuid4()), "good")  # local mode: nothing to send, no error
+    agentfences.outcome(str(uuid.uuid4()), "rows", 10 ** 400)  # a big int is a number, not an overflow
+
+    @governed(budget_usd=1)
+    def agent():
+        return get_active_run().run_id
+    sent = cloud()
+    try:
+        run_id = agent()
+        agentfences.feedback(run_id, "bad", reason="wrong_code", note="billed A0429, chart says A0427")
+        agentfences.outcome(run_id, "ticket_reopened", True)
+        agentfences.outcome(run_id, "qa_score", 0.62)
+        agentfences.flush()
+        labels = [(s["name"], s["attributes"]) for s in sent.of("event")]
+        assert labels == [
+            ("fences.feedback", {"fences.feedback.outcome": "bad", "fences.feedback.reason": "wrong_code",
+                                 "fences.feedback.note": "billed A0429, chart says A0427"}),
+            ("fences.outcome", {"fences.outcome.key": "ticket_reopened", "fences.outcome.value": True}),
+            ("fences.outcome", {"fences.outcome.key": "qa_score", "fences.outcome.value": 0.62})], labels
+        assert all(r == run_id for r in sent.span_runs), "on the run they label"
+        sent = cloud(capture="metadata")
+        agentfences.feedback(run_id, "bad", reason="wrong_code", note="Jane Roe's chart")
+        agentfences.flush()
+        assert sent.of("event")[0]["attributes"] == {"fences.feedback.outcome": "bad", "fences.feedback.reason": "wrong_code"}
+    finally:
+        agentfences.init(local_only=True)
+
+
 def check_metadata_mode():
     """capture="metadata": nothing the agent or its users wrote leaves the process, in any event."""
     from agentfences.spans import record_llm_call
@@ -705,6 +752,40 @@ def check_metadata_mode():
             pass
         else:
             raise AssertionError("capture is checked")
+    finally:
+        agentfences.init(local_only=True)
+
+
+def check_sensitive_team():
+    """A start reply with sensitive: true switches the process to capture="metadata"; nothing from the server loosens it."""
+    @governed(budget_usd=1)
+    def agent():
+        log_decision("Jane Roe's chart says A0427", action="code")
+        try:
+            raise ValueError("Jane Roe")
+        except ValueError as e:
+            agentfences.fallback("gpt-4o", "gpt-4o-mini", reason="Jane Roe")
+    sent = cloud()
+    try:
+        sent.sensitive = False
+        agent()
+        agentfences.flush()
+        assert agentfences.events.capture == "full" and sent.of("decision"), "false changes nothing"
+        sent.sensitive = True
+        before = len(sent.sent)
+        with agentfences.context(user_id="Jane Roe"):
+            agent()
+            sent.sensitive = False  # a later reply can't loosen it
+            agent()
+        agentfences.flush()
+        assert agentfences.events.capture == "metadata"
+        first, *rest = sent.sent[before:]
+        # The first start's context went before the reply said so (the server scrubs it); nothing after it carries any
+        assert first == ("start", first[1]) and first[1]["context"] == {"user_id": "Jane Roe"}
+        assert rest and "Jane" not in repr(rest), rest
+        assert sent.of("start")[-1]["context"] == {"user_id": ""}
+        agentfences.init(local_only=True)
+        assert agentfences.events.capture == "full", "init sets it back"
     finally:
         agentfences.init(local_only=True)
 
@@ -1479,11 +1560,11 @@ def check_circuit_breaker():
         r = replies.pop(0)
         if isinstance(r, Exception):
             raise r
-        return NS(status_code=r, ok=r < 400, text="", json=lambda: {"ok": True})
+        return NS(status_code=r, ok=r < 400, text="", headers={}, json=lambda: {"ok": True})
     client._session = lambda: NS(post=post)
     call = lambda: client.checkpoint("r", 0, 1, 0, 0)
 
-    replies[:] = [requests.ConnectionError("refused"), 503, 429]  # each kind of failure counts
+    replies[:] = [requests.ConnectionError("refused"), 503, requests.Timeout("slow")]  # each kind of failure counts
     assert all("network_error" in call() for _ in range(FAILURES_TO_OPEN)) and len(tried) == 3
     assert call()["network_error"].startswith("Fences unreachable") and len(tried) == 3  # skipped: open
 
@@ -1501,9 +1582,9 @@ def check_circuit_breaker():
         call()
     assert client.breaker.failures == 0
 
-    replies[:] = [429] * 5  # heartbeats over their own budget don't cut off checkpoints
+    replies[:] = [429] * 5  # backpressure from a server that's up: on no path does it cut off the other calls
     for _ in range(5):
-        client.heartbeat([])
+        client.heartbeat([]) if len(tried) % 2 else call()
     assert client.breaker.failures == 0 and len(tried) == 15
 
 
@@ -1630,7 +1711,7 @@ if __name__ == "__main__":
         check_concurrent_runs_are_independent, check_nested_runs, check_outside_a_run,
         check_prices_each_response_shape, check_extra_costs_and_old_calls, check_budget_stops_on_real_usage,
         check_unknown_model_warns_and_custom_prices, check_run_context, check_exception_capture, check_redaction,
-        check_tool_calls, check_error_categories, check_fallback, check_metadata_mode, check_tags, check_export, check_events_are_sent_batched_and_redacted, check_old_server_without_events,
+        check_tool_calls, check_error_categories, check_fallback, check_feedback_and_outcomes, check_metadata_mode, check_sensitive_team, check_tags, check_export, check_events_are_sent_batched_and_redacted, check_old_server_without_events,
         check_heartbeat_stop_and_limits, check_pause_resume_and_timeout, check_approvals,
         check_acks_and_containment_hooks, check_quarantine_blocks_guarded_tools, check_hooks_finish_before_exit,
         check_resent_quarantine_doesnt_flood_heartbeats, check_acks_survive_a_rate_limited_heartbeat, check_server_limits_are_adopted, check_no_budget_runs_but_warns, check_dashboard_owned_limits,

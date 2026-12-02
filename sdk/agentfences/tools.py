@@ -49,7 +49,7 @@ def approval_text(items) -> str:
     never the arguments after it. Quote lookalikes and invisible characters are escaped (\\u201d),
     so they can't pass for JSON's own quotes or hide text.
     """
-    args = dict(items)
+    args = dict(events.masked_items(items))
     text = _escape(json.dumps(args, default=repr, ensure_ascii=False))
     if len(text) > MAX_ARGS:
         each = max(MAX_ARGS // max(len(args), 1), 24)
@@ -73,7 +73,7 @@ def _cut(s: str, n: int) -> str:
 
 
 def items_summary(items) -> str:
-    text = ", ".join(f"{k}={_short.repr(v)}" for k, v in items)
+    text = ", ".join(f"{k}={_short.repr(v)}" for k, v in events.masked_items(items))
     return text if len(text) <= MAX_ARGS else text[:MAX_ARGS - 1] + "…"
 
 

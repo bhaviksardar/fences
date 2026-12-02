@@ -27,7 +27,7 @@ from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
 
-from . import core, precheck
+from . import core, events, precheck
 from .exceptions import FencesError, FencesStop
 from .pricing import read_usage
 from .spans import names_of, record_llm_call, record_tool_call
@@ -185,7 +185,8 @@ class FencesCallbackHandler(BaseCallbackHandler):
     def on_tool_start(self, serialized, input_str, *, run_id, parent_run_id=None, inputs=None, **kwargs):
         def go():
             self._enter(run_id, parent_run_id, "")
-            args = ", ".join(f"{k}={v!r}" for k, v in inputs.items()) if isinstance(inputs, dict) else str(input_str)
+            args = (", ".join(f"{k}={v!r}" for k, v in events.masked_items(inputs.items())) if isinstance(inputs, dict)
+                    else events.masked_json(str(input_str)))
             name = kwargs.get("name") or (serialized or {}).get("name") or "tool"
             self._started[run_id] = ("tool", name, args, names_of(inputs), time.perf_counter())
         self._safely(go)
