@@ -65,6 +65,7 @@ class RunState:
     budget_in_code: bool = False        # @governed set a budget: no server reply can make the run unlimited
     failed_calls: int = 0               # model calls failed in a row (instrument): the next one is a retry
     failed_model: Optional[str] = None  # the model of the latest of them
+    trace_id: Optional[str] = None      # the W3C trace this run hands on (handoff_headers): its parent's, or started here
 
     @property
     def duration_ms(self) -> int:

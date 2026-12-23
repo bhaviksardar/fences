@@ -3,6 +3,7 @@
  * its limits (the server decides in cloud mode, the same rules apply here otherwise), and
  * recording decisions and spans.
  */
+import { handedOff, type HandoffSource } from "./handoff.js";
 import { randomUUID } from "node:crypto";
 import { FencesClient, type Reply } from "./client.js";
 import * as control from "./control.js";
@@ -194,14 +195,18 @@ function warnUnreachable(run: Run, err: string, ending = false): void {
  */
 export function governed<A extends unknown[], R>(
   fn: (...args: A) => R | Promise<R>,
-  options: Limits & { name?: string; onBreach?: "hold" | null; tags?: Record<string, string> } = {},
+  options: Limits & { name?: string; onBreach?: "hold" | null; tags?: Record<string, string>;
+    /** Where its work came from, when another agent handed it on: the incoming call's headers (or the parent run's
+     * id), from the call's arguments, e.g. parent: (req) => req.headers. Shown by Fences, never trusted. */
+    parent?: string | ((...args: A) => HandoffSource) } = {},
 ): (...args: A) => Promise<Awaited<R>> {
   const name = options.name ?? (fn.name || "agent");
   checkOnBreach(options.onBreach);
   const tags = events.checkTags(options.tags);
   return async (...args: A): Promise<Awaited<R>> => {
     requireInit();
-    const run = await startRun(name, options, tags);
+    const parent = typeof options.parent === "function" ? options.parent(...args) : options.parent;
+    const run = await (parent ? handedOff(parent, () => startRun(name, options, tags)) : startRun(name, options, tags));
     run.onBreach = checkOnBreach(options.onBreach) ?? defaultOnBreach;
     // A stop the agent doesn't reach a checkpoint for within stopGraceS halts the call here
     const halted = new Promise<never>((_, reject) => {

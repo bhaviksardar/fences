@@ -1,6 +1,8 @@
 export { init, governed, checkpoint, logDecision, flush, getActiveRun, fallback, feedback, outcome, Run } from "./core.js";
 export type { CheckpointResult, InitOptions, Limits, Extra, Span } from "./core.js";
 export { context, categorize } from "./events.js";
+export { handoffHeaders, handedOff } from "./handoff.js";
+export type { HandoffSource } from "./handoff.js";
 export type { RedactHook, Event, ErrorCategory } from "./events.js";
 export { tool } from "./tools.js";
 export type { GuardedToolOptions } from "./tools.js";

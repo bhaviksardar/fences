@@ -14,7 +14,7 @@ import time
 import uuid
 from typing import Callable, Optional
 
-from . import control, events, outbox
+from . import control, events, handoff, outbox
 from . import export as _export
 from .client import GovClient
 from .exceptions import AgentQuarantined, FencesStop
@@ -218,6 +218,7 @@ def governed(
     max_tokens: Optional[int] = None,
     on_breach: Optional[str] = None,
     tags: Optional[dict] = None,
+    parent=None,
 ):
     """
     Decorator that applies governance policy to an agent function.
@@ -230,6 +231,9 @@ def governed(
         max_tokens: Maximum total tokens (input + output) allowed. 0 = no limit.
         on_breach: "hold" to wait at a limit for someone to raise it (see init); defaults to init's.
         tags: labels for this agent's runs, added to init's (these win); same limits as init's.
+        parent: where its work came from, when another agent handed it on: a function of the call's arguments that
+            returns the incoming call's headers (or the parent run's id), e.g. parent=lambda request: request.headers.
+            The run then names its parent (see handoff_headers). What it names is shown, never trusted.
 
     Every limit is optional. In cloud mode a limit left out here comes from the agent's
     page in the Fences dashboard. Limits set nowhere default to 100 steps, 5 minutes and
@@ -255,13 +259,14 @@ def governed(
     tags = events.check_tags(tags)
 
     def decorator(func: Callable) -> Callable:
-        start = functools.partial(_start_run, func.__name__, budget_usd, max_iterations, max_duration_ms, max_tokens, on_breach, tags)
+        begin = functools.partial(_start_run, func.__name__, budget_usd, max_iterations, max_duration_ms, max_tokens, on_breach, tags)
+        start = lambda args, kwargs: handoff.start_with(parent, begin, args, kwargs)  # noqa: E731
 
         if inspect.isasyncgenfunction(func):
             @functools.wraps(func)
             async def agen_wrapper(*args, **kwargs):
                 _require_init()
-                run = await asyncio.to_thread(start)
+                run = await asyncio.to_thread(start, args, kwargs)
                 run.loop = asyncio.get_running_loop()
                 token, exc, stream = _set_active_run(run), None, func(*args, **kwargs)
                 try:
@@ -290,7 +295,7 @@ def governed(
             @functools.wraps(func)
             async def async_wrapper(*args, **kwargs):
                 _require_init()
-                run = await asyncio.to_thread(start)
+                run = await asyncio.to_thread(start, args, kwargs)
                 run.task, run.loop = asyncio.current_task(), asyncio.get_running_loop()
                 token, exc = _set_active_run(run), None
                 try:
@@ -309,7 +314,7 @@ def governed(
         @functools.wraps(func)
         def sync_wrapper(*args, **kwargs):
             _require_init()
-            run = start()
+            run = start(args, kwargs)
             token, exc = _set_active_run(run), None
             try:
                 try:

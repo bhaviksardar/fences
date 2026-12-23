@@ -74,6 +74,20 @@ const triage = governed(async (ticket: string) => {
 
 Every failed call's span carries `fences.error.category` (`rate_limit`, `overloaded`, `timeout`, `auth`, `bad_request`, `server`, `network`, `cancelled`, `blocked`, `tool_error`, `model_error`, `unknown`), and with `instrument(client)` a call made right after a failed one carries `fences.retry.attempt` and `fences.retry.of`.
 
+## Handoffs between agents
+
+When one governed agent hands work to another over HTTP, add `handoffHeaders()` to the call, and start the receiving run inside `handedOff(...)`:
+
+```ts
+// the sender, inside its governed run
+await fetch(summarizerUrl, { method: "POST", headers: { ...handoffHeaders(), "Content-Type": "application/json" }, body });
+
+// the receiver
+app.post("/summarize", async (req, res) => res.json(await handedOff(req.headers, () => summarizer(req.body))));
+```
+
+Or name the parent on the run: `governed(fn, { budgetUsd: 0.5, parent: (req) => req.headers })`. Fences links the runs into a chain. The headers are W3C `traceparent` and `X-Fences-Parent-Run`. A link is what the agent said, never proof: nothing is allowed because of it.
+
 ## Fences Cloud
 
 ```ts

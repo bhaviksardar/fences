@@ -336,6 +336,23 @@ agentfences.init(api_key="fc_...", endpoint="https://...", redact=redact)
 
 Events have a `type` of `run_start` (`context`), `decision` (`reasoning`, `action`), `guard` (`tool`, `arguments` of a guarded call: dropping it still lets the check happen, without arguments), `span` (a tool or model call: change its `attributes`, e.g. `gen_ai.tool.call.arguments` or `fences.error.message`) or `run_end` (`status`, `error`, `exception`). If the hook raises, that event is dropped rather than sent unredacted, and a warning is logged once. Runs still start and end, so limits keep working.
 
+### Handoffs between agents
+
+When one governed agent hands work to another over HTTP, add `handoff_headers()` to the call, and start the receiving run inside `handed_off(...)`:
+
+```python
+# the sender, inside its governed run
+requests.post(summarizer_url, json=job, headers=agentfences.handoff_headers())
+
+# the receiver
+@app.post("/summarize")
+async def summarize(request: Request):
+    with agentfences.handed_off(request.headers):
+        return await summarizer(await request.json())
+```
+
+Or name the parent on the decorator: `@governed(budget_usd=0.5, parent=lambda request: request.headers)`. Fences links the runs into a chain, shows who hands work to whom, and follows handoffs when it says what a failure affects. The headers are W3C `traceparent` and `X-Fences-Parent-Run`. A link is what the agent said, never proof: nothing is allowed because of it.
+
 ### Metadata only: for regulated data
 
 **Recommended for regulated data (healthcare, finance) and anything personal.** `capture="metadata"` (TypeScript: `capture: "metadata"`) keeps everything the agent or its users wrote in your process, and still sends what on-call and analytics need:

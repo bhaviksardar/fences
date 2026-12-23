@@ -230,7 +230,7 @@ def metadata_only(event: dict) -> Optional[dict]:
     if kind == "decision":  # sent as a fences.decision span with its length instead (core.log_decision)
         return None
     if kind == "run_start" and event.get("context"):  # the keys, not the values; environment, release and tags stay
-        return {**event, "context": {k: v if k in ("environment", "release") or k.startswith("tag.") else ""
+        return {**event, "context": {k: v if k in ("environment", "release") or k.startswith(("tag.", "fences.")) else ""  # fences.: run ids
                                      for k, v in event["context"].items()}}
     if kind == "run_end" and event.get("exception"):
         exc = event["exception"]

@@ -228,7 +228,7 @@ export function metadataOnly(event: Event): Event | null {
   if (event.type === "decision") return null;  // sent as a fences.decision span with its length instead (logDecision)
   if (event.type === "run_start" && event.context) {  // the keys, not the values; environment, release and tags stay
     const context = Object.fromEntries(Object.entries(event.context as Record<string, string>)
-      .map(([k, v]) => [k, k === "environment" || k === "release" || k.startsWith("tag.") ? v : ""]));
+      .map(([k, v]) => [k, k === "environment" || k === "release" || k.startsWith("tag.") || k.startsWith("fences.") ? v : ""]));  // fences.: run ids
     return { ...event, context };
   }
   if (event.type === "run_end" && event.exception) {

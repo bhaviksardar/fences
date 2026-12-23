@@ -58,6 +58,8 @@ export class Run {
   failedCalls = 0;
   /** The model of the latest of them. */
   failedModel: string | null = null;
+  /** The W3C trace this run hands on (handoffHeaders): its parent's, or started here. */
+  traceId: string | null = null;
   private readonly abort = new AbortController();
   /**
    * Aborts when Fences halts the run after a stop it didn't reach a checkpoint for (see

@@ -1701,6 +1701,37 @@ def check_old_server_without_control():
         logging.getLogger("agentfences").removeHandler(handler)
 
 
+def check_handoffs():
+    """Handoffs between agents: headers out of a run, read back (any case) into the next run's context; a bad trace is
+    left out; the trace goes on unchanged; metadata mode keeps the ids (they're run ids, not user data)."""
+    from agentfences import handoff, events
+    assert agentfences.handoff_headers() == {}, "outside a run"
+    got = handoff.parent_context({"TRACEPARENT": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "x-fences-parent-run": " r-1 "})
+    assert got == {"fences.parent_run_id": "r-1", "fences.trace_id": "4bf92f3577b34da6a3ce929d0e0e4736"}, got
+    assert handoff.parent_context({"traceparent": "00-" + "0" * 32 + "-00f067aa0ba902b7-01"}) == {}, "an all-zero trace isn't one"
+    assert handoff.parent_context({"traceparent": "garbage", "X-Other": "x"}) == {} and handoff.parent_context(None) == {}
+    assert handoff.parent_context("r-9") == {"fences.parent_run_id": "r-9"}, "a parent run's id, as is"
+    seen = {}
+
+    @governed(budget_usd=0.1, parent=lambda h: h)
+    def child(h):
+        run = agentfences.get_active_run()
+        seen.update(ctx=dict(run.context), out=agentfences.handoff_headers())
+    child({"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "X-Fences-Parent-Run": "r-1"})
+    assert seen["ctx"]["fences.parent_run_id"] == "r-1" and seen["ctx"]["fences.trace_id"] == "4bf92f3577b34da6a3ce929d0e0e4736", seen
+    assert seen["out"]["traceparent"].split("-")[1] == "4bf92f3577b34da6a3ce929d0e0e4736" and seen["out"]["X-Fences-Parent-Run"] != "r-1", "the trace goes on"
+    with handoff.handed_off({"X-Fences-Parent-Run": "r-2"}):
+        child(None)
+    assert seen["ctx"]["fences.parent_run_id"] == "r-2", "handed_off() around the call"
+    was = events.capture
+    events.capture = "metadata"
+    try:
+        sent = events.redact({"type": "run_start", "context": {"fences.parent_run_id": "r-1", "user_id": "u9"}})
+        assert sent["context"] == {"fences.parent_run_id": "r-1", "user_id": ""}, sent
+    finally:
+        events.capture = was
+
+
 if __name__ == "__main__":
     check_requires_init()
     check_breach_messages()
@@ -1715,7 +1746,7 @@ if __name__ == "__main__":
         check_heartbeat_stop_and_limits, check_pause_resume_and_timeout, check_approvals,
         check_acks_and_containment_hooks, check_quarantine_blocks_guarded_tools, check_hooks_finish_before_exit,
         check_resent_quarantine_doesnt_flood_heartbeats, check_acks_survive_a_rate_limited_heartbeat, check_server_limits_are_adopted, check_no_budget_runs_but_warns, check_dashboard_owned_limits,
-        check_version_is_sent, check_quarantine,
+        check_version_is_sent, check_quarantine, check_handoffs,
         check_old_server_without_control, check_bad_amounts_are_refused, check_custom_prices_are_validated,
         check_client_replies, check_malformed_replies_and_usage, check_revoked_key_and_odd_replies, check_circuit_breaker,
         check_step_ids_and_one_retry, check_endpoint_and_budget_hardening,
