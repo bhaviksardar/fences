@@ -331,7 +331,7 @@ class RecordingClient:
 
     approval_reply = {"ok": True}  # set to {"ok": False, "status": 422} for a server that refuses the request
 
-    def log_decision(self, run_id, iteration, reasoning, action):
+    def log_decision(self, run_id, iteration, reasoning, action, decision_id=None, at=None):
         self.sent.append(("decision", {"reasoning": reasoning, "action": action}))
 
     def end_run(self, run_id, status, error=None, exception=None, breach=None):

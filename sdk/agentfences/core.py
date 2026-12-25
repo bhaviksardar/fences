@@ -10,6 +10,7 @@ import inspect
 import logging
 import math
 import threading
+import secrets
 import time
 import uuid
 from typing import Callable, Optional
@@ -59,6 +60,8 @@ def init(
     tags: Optional[dict] = None,
     export: Optional[str] = None,
     mask: Optional[list] = None,
+    spool: Optional[str] = None,
+    spool_max_bytes: int = 64 << 20,
 ):
     """
     Initialize Fences. Call once at startup before using @governed.
@@ -131,6 +134,12 @@ never halts.
     spans, decisions; after capture and the redact hook) as JSON lines to {dir}/{agent}/{YYYY-MM-DD}.jsonl
     (UTC date), in local and cloud mode. Written in the background; a failed write warns once.
 
+    spool="/var/lib/agent/fences.spool" keeps decisions and spans in that file until the server has them, so a
+    network outage or a crash doesn't lose them: sent again after an error or a restart, and stored once
+    (each carries its own id). The file is the owner's only (0600) and holds at most spool_max_bytes
+    (64 MB): past it, the oldest go. What's written is what would be sent, after capture and redact.
+    Without it, they wait in memory and a network error loses them.
+
     on_breach="hold" makes runs wait at a limit instead of ending: when the server says a
     limit is crossed, checkpoint() waits (as if paused) until someone raises it and resumes
     the run, then returns ok and the agent carries on. A model call or guarded tool refused
@@ -153,9 +162,12 @@ never halts.
     _local_only = local_only
     _fail_closed = fail_closed
     outbox.spans_supported = True  # a new server gets asked again
+    if spool is not None and (not isinstance(spool, str) or not spool or int(spool_max_bytes) <= 0):
+        raise ValueError("spool must be a file path, and spool_max_bytes above 0")
 
     if local_only:
         _client = None
+        outbox.configure_spool(None)
         control.configure(None, heartbeat_s, pause_timeout_s, stop_grace_s, on_stop, on_quarantine)
         return
 
@@ -166,6 +178,7 @@ never halts.
         )
     _check_endpoint(endpoint, allow_http)
     _client = GovClient(api_key=api_key, endpoint=endpoint)
+    outbox.configure_spool(spool, int(spool_max_bytes), _client)
     control.configure(_client, heartbeat_s, pause_timeout_s, stop_grace_s, on_stop, on_quarantine)
 
 
@@ -676,6 +689,7 @@ def _span(run: RunState, name: str, elapsed_s: float, attributes: dict, error: O
         return
     sent = events.redact({"type": "span", **span})
     if sent:
+        sent["span_id"] = secrets.token_hex(8)  # a resend is stored once
         _export.write(run.agent_name, run.run_id, sent)
         sent.pop("type", None)
         if sending:
@@ -789,7 +803,8 @@ def log_decision(reasoning: str, action: Optional[str] = None):
                                                   "reasoning": sent["reasoning"], "action": sent.get("action")})
         if client:
             outbox.put_decision(client, {"run_id": run.run_id, "iteration": run.iterations,
-                                         "reasoning": sent["reasoning"], "action": sent.get("action")})
+                                         "reasoning": sent["reasoning"], "action": sent.get("action"),
+                                         "decision_id": secrets.token_hex(16), "at": entry["timestamp"]})
 
 
 # ── Asking Fences about yourself ──────────────────────────────────────────────

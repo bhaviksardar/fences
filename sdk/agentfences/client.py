@@ -92,12 +92,17 @@ class GovClient:
             self.dedupes_steps = True
         return resp
 
-    def log_decision(self, run_id: str, iteration: int, reasoning: str, action: Optional[str]) -> dict:
+    def log_decision(self, run_id: str, iteration: int, reasoning: str, action: Optional[str],
+                     decision_id: Optional[str] = None, at: Optional[float] = None) -> dict:
+        """decision_id: a resend is stored once; at: when it was decided (a spooled one goes later). Answered as an
+        optional endpoint, so the outbox can tell a refusal from a server error."""
         return self._post(f"/api/runs/{run_id}/decisions", {
             "iteration": iteration,
             "reasoning": reasoning,
             "action": action,
-        })
+            **({"decision_id": decision_id} if decision_id else {}),
+            **({"at": at} if at is not None else {}),
+        }, optional=True)
 
     def log_spans(self, run_id: str, spans: list) -> dict:
         return self._post(f"/api/runs/{run_id}/spans", {"spans": spans}, optional=True)

@@ -42,6 +42,7 @@ This README covers the Python SDK (`pip install agentfences`). There's also a Ty
 | Containment hooks (`on_stop`, `on_quarantine`), acknowledging every dashboard command | ✅ 0.5.2 | ✅ 0.6.0 |
 | Waiting at a limit for someone to raise it (`on_breach="hold"`) | ✅ 0.6.0 | ✅ 0.6.0 |
 | Error categories, `fallback()` and retries, tags, metadata-only capture, local trace export | ✅ 0.10.0 | ✅ 0.10.0 |
+| A disk spool, so an outage or a crash doesn't lose decisions and spans (`spool=`) | ✅ 0.11.0 | not yet |
 
 What each part guarantees, and what it can't, is in [ENFORCEMENT.md](ENFORCEMENT.md).
 
@@ -401,6 +402,19 @@ agentfences.init(local_only=True, capture="metadata", export="file:///var/log/fe
 ```
 
 Lines are written in the background; a failed write logs one warning and never reaches the agent. `agentfences.flush()` waits for them.
+
+### Store and forward
+
+Decisions and spans go to Fences in the background. Without a spool they wait in memory, so a network outage or a crash loses them. `spool="path"` (from 0.11.0) keeps them in that file until the server has them:
+
+```python
+agentfences.init(api_key="fc_...", endpoint="https://...", spool="/var/lib/my-agent/fences.spool")
+```
+
+- A network error, a `429` or `5xx` keeps them, to send again in order. After a restart, the next `init()` with the same file sends what's left.
+- Each carries its own id (`decision_id`, `span_id`), so a resend is stored once, and its own time: the dashboard puts it where it happened, marked "arrived late", and nobody is paged for it.
+- The file is readable by its owner only (`0600`) and holds at most `spool_max_bytes` (64 MB by default). Past that, the oldest go first.
+- It holds what would be sent: after `capture` and the `redact` hook.
 
 ## Modes
 
